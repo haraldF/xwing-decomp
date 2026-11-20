@@ -1664,7 +1664,8 @@ static void bios(uint8_t n, uint32_t at)
 int int_thunk(uint32_t linear)
 {
 	uint32_t a = linear & wc_amask;
-	if (rd(R_CS, 2) != rd(R_SS, 2) || (M[a] != 0x55 && M[a] != 0x8b)) return 0; /* on the stack only */
+	/* on the stack only; Microsoft C's (X-Wing) is just "int n; retf" */
+	if (rd(R_CS, 2) != rd(R_SS, 2) || (M[a] != 0x55 && M[a] != 0x8b && M[a] != 0xcd)) return 0;
 	for (int n = 0; n < 8; n++) {
 		const uint8_t *p = M + (a & wc_amask);
 		uint16_t sp = (uint16_t)rd(R_SP, 2), ss = (uint16_t)rd(R_SS, 2);

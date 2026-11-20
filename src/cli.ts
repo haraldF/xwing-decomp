@@ -260,7 +260,7 @@ async function doRecomp(): Promise<void> {
       projectDir, `${projectName}/loaded`,
       "-process", d.file, "-noanalysis", "-readOnly",
       "-scriptPath", scriptPath,
-      "-postScript", "WcRecomp.java", "driver", recompDir, d.name, entriesFile,
+      "-postScript", "WcRecomp.java", "driver", recompDir, d.name, entriesFile, path.join(loadedDir, `${d.name}.rel`),
     ], [path.join(recompDir, `summary_${d.name}.json`)], `driver ${d.name}`);
   }
   await doBuild();
@@ -329,12 +329,18 @@ async function discover(play: boolean): Promise<void> {
     if (play) process.stderr.write(res.stderr ?? "");
     const loaded = /wc: call into code loaded at runtime at ([0-9a-f]{4}):([0-9a-f]{4})/.exec(res.stderr ?? "");
     const capture = /wc: saved loaded code to (.+)/.exec(res.stderr ?? "")?.[1];
+    if (res.status === 5 && loaded && capture && parseInt(loaded[1]!, 16) < 0x50) {
+      console.log(`round ${round}: a call to ${loaded[1]}:${loaded[2]}, in the interrupt vectors (a null far pointer?), ` +
+        "not capturing it:");
+      console.log((res.stderr ?? "").split("\n").slice(-8).join("\n"));
+      break;
+    }
     if (res.status === 5 && loaded && capture) {
       const off = parseInt(loaded[2]!, 16);
       const image = readFileSync(capture);
       const drivers = readDrivers();
-      const same = drivers.find((d) =>
-        readFileSync(path.join(loadedDir, d.file)).subarray(off, off + 64).equals(image.subarray(off, off + 64)));
+      // iMUSE's drivers all start with the same C code: compare their first 1 KB, not the entry
+      const same = drivers.find((d) => driverHash(readFileSync(path.join(loadedDir, d.file))) === driverHash(image));
       if (same) {
         console.log(`round ${round}: code at ${loaded[1]}:${loaded[2]} looks like driver ${same.name}, but it ` +
           "wasn't recognised (modified in memory?):");
@@ -354,6 +360,9 @@ async function discover(play: boolean): Promise<void> {
       const seg = parseInt(name.slice(1), 16);
       const d: Driver = { name, seg, file: `${name}.bin` };
       writeFileSync(path.join(loadedDir, d.file), image);
+      // a module DOS loaded: the offsets of its relocated words (the image holds them without the factor)
+      const rel = capture.replace(/\.bin$/, ".rel");
+      writeFileSync(path.join(loadedDir, `${name}.rel`), existsSync(rel) ? readFileSync(rel) : "");
       writeFileSync(driversFile, JSON.stringify([...drivers, d], null, 2));
       appendFileSync(entriesFile, `${(seg * 16 + off).toString(16)}\n`);
       console.log(`round ${round}: new code loaded at runtime (${loaded[1]}:${loaded[2]}), recompiling it as ${d.name}`);

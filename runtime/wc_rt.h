@@ -58,8 +58,13 @@ struct wc_driver {
 	void (*const *func)(uint32_t);      /* the C function containing each */
 	uint32_t nranges;
 	const uint16_t (*ranges)[2];        /* offset and length of the instruction bytes */
-	const uint8_t *image;               /* the captured 64 KB */
+	const uint8_t *image;               /* the captured 64 KB, its relocated words without the factor */
+	int64_t *reloc;                     /* the factor it was loaded with (generated code adds it) */
+	uint32_t nrelocs;
+	const uint16_t *relocs;             /* offsets of the relocated words */
 };
+/* A module DOS loaded with AX=4B03h at seg: its relocation factor and relocated words (dos.c). */
+int dos_module(uint16_t seg, uint16_t *factor, const uint16_t **off, uint32_t *n);
 
 /* X-Wing's overlay sections (.RTLink/Plus): each runs at its link address in the overlay area, loaded
  * there by the game's own overlay manager, and is recompiled at a virtual code address of its own

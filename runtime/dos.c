@@ -18,6 +18,7 @@
 #include "wc_rt.h"
 
 void cpu_report(FILE *f);
+int ems_enabled(void);
 
 const char *wc_game_dir = ".";
 uint16_t wc_psp_seg;
@@ -27,6 +28,7 @@ static int handles[MAX_HANDLES] = { 0, 1, 2, -1, -1 }; /* DOS handle -> host fd;
 /* The host path of each open file and whether it was changed, for host_file_saved() on close. */
 static char handle_path[MAX_HANDLES][1024];
 static uint8_t handle_changed[MAX_HANDLES];
+static uint8_t handle_device[MAX_HANDLES]; /* the EMS driver's device (EMMXXXX0) */
 static uint32_t dta;
 static char cwd[128]; /* current directory below the game folder, DOS style, no leading backslash */
 
@@ -221,7 +223,11 @@ static void open_file(int flags, const char *what)
 	get_string(DS, DX, dos, sizeof dos);
 	host_path(dos, path, sizeof path);
 	struct stat st;
-	int cfg = dos[0] ? sound_cfg(dos, path, flags) : -1;
+	/* the EMS driver's device (X-Wing checks for EMS by opening it): an empty file stands in */
+	const char *base = strrchr(dos, '\\') ? strrchr(dos, '\\') + 1 : strrchr(dos, ':') ? strrchr(dos, ':') + 1 : dos;
+	int ems_dev = !strcasecmp(base, "EMMXXXX0") && ems_enabled();
+	if (ems_dev) snprintf(path, sizeof path, "/dev/null");
+	int cfg = dos[0] && !ems_dev ? sound_cfg(dos, path, flags) : -1;
 	int fd = cfg >= 0 ? cfg
 		: !dos[0] ? (errno = ENOENT, -1)
 		: stat(path, &st) == 0 && S_ISDIR(st.st_mode) ? (errno = EACCES, -1) /* DOS can't open folders */
@@ -239,7 +245,8 @@ static void open_file(int flags, const char *what)
 		return;
 	}
 	snprintf(handle_path[h], sizeof handle_path[h], "%s", path);
-	handle_changed[h] = (flags & O_TRUNC) != 0;
+	handle_changed[h] = (flags & O_TRUNC) != 0 && !ems_dev;
+	handle_device[h] = ems_dev;
 	wr(R_AX, 2, h);
 	ok();
 }
@@ -440,6 +447,26 @@ static void dos_memory(uint8_t ah)
 	ok();
 }
 
+/* Modules loaded with AX=4B03h (X-Wing's iMUSE engine and drivers), the latest at each segment: their
+ * relocation factor and the relocated words (offsets from seg:0000), for capturing and recognising them
+ * as drivers wherever they are loaded (cpu.c). */
+#define MAX_MODULES 16
+static struct { uint16_t seg, factor; uint32_t n; uint16_t off[1024]; } modules[MAX_MODULES];
+static int nmodules;
+
+/* The module loaded at seg: its factor and relocated words; 0 if none. */
+int dos_module(uint16_t seg, uint16_t *factor, const uint16_t **off, uint32_t *n)
+{
+	for (int i = 0; i < nmodules; i++) {
+		if (modules[i].seg != seg) continue;
+		*factor = modules[i].factor;
+		*off = modules[i].off;
+		*n = modules[i].n;
+		return 1;
+	}
+	return 0;
+}
+
 /* INT 21h AX=4B03h: DS:DX the file, ES:BX { load segment, relocation factor }. An MZ file's load image
  * with its relocations applied; anything else as it is. */
 static void load_overlay(void)
@@ -457,6 +484,13 @@ static void load_overlay(void)
 	size_t n = fread(file, 1, sizeof file, f);
 	fclose(f);
 	size_t start = 0, end = n;
+	int m = 0;
+	while (m < nmodules && modules[m].seg != seg) m++;
+	if (m == MAX_MODULES) m = MAX_MODULES - 1;
+	if (m == nmodules && nmodules < MAX_MODULES) nmodules++;
+	modules[m].seg = seg;
+	modules[m].factor = factor;
+	modules[m].n = 0;
 	if (n >= 0x1c && file[0] == 'M' && file[1] == 'Z') {
 		uint16_t last = (uint16_t)(file[2] | file[3] << 8), pages = (uint16_t)(file[4] | file[5] << 8);
 		uint16_t nrel = (uint16_t)(file[6] | file[7] << 8), hdr = (uint16_t)(file[8] | file[9] << 8);
@@ -472,6 +506,9 @@ static void load_overlay(void)
 			uint16_t w = (uint16_t)(file[at] | file[at + 1] << 8) + factor;
 			file[at] = (uint8_t)w;
 			file[at + 1] = (uint8_t)(w >> 8);
+			if (at - start < 0x10000 && modules[m].n < sizeof modules[m].off / sizeof modules[m].off[0]) {
+				modules[m].off[modules[m].n++] = (uint16_t)(at - start);
+			}
 		}
 	}
 	for (size_t i = start; i < end; i++) mwr((uint32_t)seg * 16 + (i - start), 1, file[i]);
@@ -628,6 +665,7 @@ static void dos(uint32_t at)
 		if (BX >= 5) {
 			close(fd);
 			handles[BX] = -1;
+			handle_device[BX] = 0;
 			if (handle_changed[BX]) {
 				handle_changed[BX] = 0;
 				host_file_saved(handle_path[BX]);
@@ -722,10 +760,14 @@ static void dos(uint32_t at)
 				fail_dos(6);
 				break;
 			}
-			wr(R_DX, 2, BX <= 4 ? 0x80d3 : 0x0002);
+			wr(R_DX, 2, BX <= 4 ? 0x80d3 : BX < MAX_HANDLES && handle_device[BX] ? 0x0080 : 0x0002);
 			ok();
 		}
 		else if (AL == 1) {
+			ok();
+		}
+		else if (AL == 7 && BX < MAX_HANDLES && host_fd(BX) >= 0) { /* output status: ready */
+			wr(R_AL, 1, 0xff);
 			ok();
 		}
 		else {
@@ -900,6 +942,25 @@ void dos_int(uint64_t n, uint32_t at)
 			wr(R_DX, 2, t & 0xffff);
 			wr(R_AL, 1, 0);
 		}
+		return;
+	case 0x2f: /* multiplex */
+		if (AH == 0x15) { /* MSCDEX: one CD drive, D: (X-Wing's CD; drive letters all mean the game folder) */
+			switch (AL) {
+			case 0x00: wr(R_BX, 2, 1); wr(R_CX, 2, 3); break;        /* installed: 1 drive from D: */
+			case 0x0b: wr(R_AX, 2, CX == 3 ? 0x5ad8 : 0); wr(R_BX, 2, 0xadad); break; /* drive check */
+			case 0x0c: wr(R_BX, 2, 0x0215); break;                    /* version 2.21 */
+			case 0x0d: mwr(lin(ES, BX), 1, 3); break;                  /* drive letters */
+			default:
+				fflush(stdout);
+				fprintf(stderr, "wc: unimplemented MSCDEX function INT 2Fh AX=%04llx at %05x\n", AX, at);
+				cpu_report(stderr);
+				host_exit(2);
+			}
+			if (wc_trace) fprintf(stderr, "wc: MSCDEX AX=%04llx at %05x\n", AX, at);
+			return;
+		}
+		/* nothing else installed (AL stays 0: no Windows (1600h, the iMUSE sound drivers ask), XMS (4300h)) */
+		if (wc_trace) fprintf(stderr, "wc: INT 2Fh AX=%04llx at %05x: not installed\n", AX, at);
 		return;
 	case 0x33:
 		mouse_int(at);

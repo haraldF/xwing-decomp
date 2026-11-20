@@ -128,10 +128,31 @@ static int is_program(uint32_t linear)
 static struct { uint16_t seg; uint8_t stale; const struct wc_driver *d; } loaded[32];
 static int nloaded;
 
+/* The relocation factor of a driver loaded at seg: what DOS loaded it with (AX=4B03h), else the segment. */
+static uint16_t reloc_factor(uint16_t seg)
+{
+	uint16_t factor;
+	const uint16_t *off;
+	uint32_t n;
+	return dos_module(seg, &factor, &off, &n) ? factor : seg;
+}
+
 static int matches(uint16_t seg, const struct wc_driver *c)
 {
+	static uint8_t expect[0x10002];
+	const uint8_t *image = c->image;
+	if (c->nrelocs) { /* its relocated words as they are at this factor */
+		uint16_t factor = reloc_factor(seg);
+		memcpy(expect, c->image, 0x10000);
+		for (uint32_t i = 0; i < c->nrelocs; i++) {
+			uint16_t o = c->relocs[i], w = (uint16_t)(expect[o] | expect[o + 1] << 8) + factor;
+			expect[o] = (uint8_t)w;
+			expect[o + 1] = (uint8_t)(w >> 8);
+		}
+		image = expect;
+	}
 	for (uint32_t r = 0; r < c->nranges; r++) {
-		if (memcmp(M + seg * 16 + c->ranges[r][0], c->image + c->ranges[r][0], c->ranges[r][1])) return 0;
+		if (memcmp(M + seg * 16 + c->ranges[r][0], image + c->ranges[r][0], c->ranges[r][1])) return 0;
 	}
 	return 1;
 }
@@ -155,6 +176,7 @@ static const struct wc_driver *registered(uint16_t seg)
 		if (!loaded[i].stale) return d;
 		if (matches(seg, d)) {
 			loaded[i].stale = 0;
+			*d->reloc = reloc_factor(seg);
 			return d;
 		}
 		if (wc_trace) fprintf(stderr, "wc: driver %s at %04x is gone\n", d->name, seg);
@@ -178,6 +200,7 @@ static const struct wc_driver *driver_at(uint16_t seg)
 		loaded[nloaded].seg = seg;
 		loaded[nloaded].stale = 0;
 		loaded[nloaded++].d = c;
+		*c->reloc = reloc_factor(seg);
 		mark_code(seg, c, 1);
 		if (wc_trace) fprintf(stderr, "wc: driver %s loaded at %04x\n", c->name, seg);
 		return c;
@@ -312,10 +335,28 @@ void run(uint32_t linear)
 		const char *dir = getenv("WC_LOADED_DIR");
 		if (dir) {
 			char path[1024];
+			/* a module DOS loaded (AX=4B03h): its relocated words without the factor, and their offsets
+			 * in a .rel file next to it (hex, one per line) */
+			static uint8_t image[0x10002];
+			memcpy(image, M + seg * 16, 0x10000);
+			uint16_t factor;
+			const uint16_t *rel;
+			uint32_t nrel = 0;
+			if (dos_module((uint16_t)seg, &factor, &rel, &nrel)) {
+				for (uint32_t i = 0; i < nrel; i++) {
+					uint16_t w = (uint16_t)(image[rel[i]] | image[rel[i] + 1] << 8) - factor;
+					image[rel[i]] = (uint8_t)w;
+					image[rel[i] + 1] = (uint8_t)(w >> 8);
+				}
+				snprintf(path, sizeof path, "%s/%04x-%04x.rel", dir, seg, off);
+				FILE *r = fopen(path, "w");
+				for (uint32_t i = 0; r && i < nrel; i++) fprintf(r, "%x\n", rel[i]);
+				if (r) fclose(r);
+			}
 			snprintf(path, sizeof path, "%s/%04x-%04x.bin", dir, seg, off);
 			FILE *f = fopen(path, "wb");
 			if (f) {
-				fwrite(M + seg * 16, 1, 0x10000, f);
+				fwrite(image, 1, 0x10000, f);
 				fclose(f);
 				fprintf(stderr, "wc: saved loaded code to %s\n", path);
 			}
