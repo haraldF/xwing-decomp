@@ -610,9 +610,16 @@ static void throttle(void)
 	}
 }
 
+/* WC_TRACE_AT=n: trace every instruction (as WC_TRACE=2) from the n-th on, to see the end of a long run */
+static uint64_t trace_at = UINT64_MAX;
+
 void irq_poll(uint32_t at)
 {
 	if (!(wc_icount & 0x3ff)) {
+		if (wc_icount >= trace_at) {
+			if (wc_trace < 2) wc_trace = 2;
+			trace_at = UINT64_MAX;
+		}
 		if (view_child && wc_icount - view_start > 40000000u) _exit(0); /* lost: the next one may do better */
 		throttle();
 		poll_devices();
@@ -1716,6 +1723,8 @@ int bios_entry(uint32_t linear)
 /* tty: also take keys typed in the terminal (when there is no window) */
 void pc_init(int tty)
 {
+	const char *ta = getenv("WC_TRACE_AT");
+	if (ta) trace_at = strtoull(ta, NULL, 0);
 	for (int n = 0; n < 256; n++) {
 		mwr(n * 4, 2, (uint64_t)n);
 		mwr(n * 4 + 2, 2, BIOS_SEG);

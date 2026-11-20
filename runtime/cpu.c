@@ -500,6 +500,7 @@ _Noreturn void cpu_fail(const char *what, uint32_t at)
 	fflush(stdout);
 	fprintf(stderr, "wc: %s %05x (CS=%04llx)\n", what, at, rd(R_CS, 2));
 	cpu_report(stderr);
+	wc_dump_memory(what);
 	host_exit(3);
 }
 
@@ -524,8 +525,9 @@ void cpu_div_overflow(uint32_t at)
 
 void trace_ins(uint32_t at)
 {
-	fprintf(stderr, "  %05x  AX=%04llx BX=%04llx CX=%04llx DX=%04llx SP=%04llx DS=%04llx ES=%04llx IF=%llu\n", at,
-		rd(R_AX, 2), rd(R_BX, 2), rd(R_CX, 2), rd(R_DX, 2), rd(R_SP, 2), rd(R_DS, 2), rd(R_ES, 2), rd(R_IF, 1));
+	fprintf(stderr, "  %05x  AX=%04llx BX=%04llx CX=%04llx DX=%04llx SP=%04llx DS=%04llx ES=%04llx IF=%llu BP=%04llx\n", at,
+		rd(R_AX, 2), rd(R_BX, 2), rd(R_CX, 2), rd(R_DX, 2), rd(R_SP, 2), rd(R_DS, 2), rd(R_ES, 2), rd(R_IF, 1),
+		rd(R_BP, 2));
 }
 
 void watch_hit(uint32_t addr, int size, uint64_t value)

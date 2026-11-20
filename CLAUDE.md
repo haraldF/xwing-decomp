@@ -166,12 +166,14 @@ saves. Everything under `out/` is generated and ignored.
   291 Hz timer iMUSE programs), to "Special Thanks to George Lucas" at ~104000. Space skips a scene
   (`3000:+space,3010:-space`, every 2000 ticks); Esc in the intro opens the Options dialog (its OK at
   @112.171 with WC_MOUSE=1 resumes the intro), with the mouse pointer drawn.
-- After the intro, entering section 18 (BFRONT, linker overlay 14h), the game's pool allocator in section
-  0 (segment 2AE4h: block table at DS:61BEh, block counts per class at DS:61DAh, sizes at DS:61EAh) is
-  broken: played through, `div [bx+61eah]` at 21219Ah divides by a class size of 0 (tick 120996);
-  skipped with Space, a loop with interrupts off around 21288Bh never ends (ES=0004). Its
-  pointer-to-index routine (2AE4:0FB2, SAR/RCR) translates correctly. The cause is not found yet:
-  next, watch the table at DS:61BEh from the start for the first write that makes no sense.
+- After the intro (fixed): a section's segment list held a segment (3B18h) that came from the resident
+  program's far pointers into another section at the same address; WcRecomp took code of section 18 to
+  be in it, so its calls pushed return offsets relative to it, `__chkstk` returned into the middle of an
+  instruction, the stack went out of balance and the game freed garbage (the divide error in the pool
+  allocator, or a hang). A section's segments now come from its own relocations only (cli.ts
+  `codeSegments`). With WC_TIME fixed the run now reaches the joystick calibration after the intro (~tick
+  130000) without errors. Debug aids added: `WC_TRACE_AT=n` (instruction trace from the n-th instruction),
+  BP in the trace, WC_DUMP on CPU failures, WC_WATCH also reports DOS reads over the address.
 - Joystick: with the emulated stick (always present) the game asks for a calibration after the intro
   ("Center Joystick and Press Button", then top/left, bottom/right), and after bottom/right starts
   over: X-Wing reads port 201h only a few times per measurement, unlike Wing Commander's counting

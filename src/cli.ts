@@ -97,7 +97,9 @@ function readProgram(): XwingProgram {
   return parseXwing(file, readOverlay);
 }
 
-/** The code segments: the segment values of relocations and thunks in the code, and the entry's. */
+/** The segments in [lo, hi): the segment values of relocations, and extra ones (the entry's, thunk
+ * targets). The generator takes an instruction's segment from this list (its CS, and the return offset a
+ * call pushes), so it must hold no value that isn't a segment start there. */
 function codeSegments(lo: number, hi: number, relocs: { seg: number; off: number }[], image: Buffer,
   extra: number[]): ManifestSegment[] {
   const segs = new Set<number>(extra);
@@ -143,7 +145,10 @@ function doPrepare(): XwingProgram {
     const segs = [...resident];
     for (const x of chain) {
       const thunkSegs = p.thunks.filter((t) => t.section === x.index).map((t) => t.targetSeg);
-      segs.push(...codeSegments(x.seg, x.seg + x.paras, x.relocs.concat(p.mz.relocs), image, [x.seg, ...thunkSegs]));
+      // its own relocations only: the resident program's data holds far pointers into every section, and
+      // one into another section at the same address made 3B18h a segment of section 18, whose calls then
+      // pushed return offsets relative to it (__chkstk returned into the middle of an instruction)
+      segs.push(...codeSegments(x.seg, x.seg + x.paras, x.relocs, image, [x.seg, ...thunkSegs]));
     }
     const m: Manifest = { ...base, segments: segs, section: infos[s.index]!, lineage: chain.map((x) => infos[x.index]!) };
     writeFileSync(path.join(manifestsDir, `${sectionName(s.index)}.json`), JSON.stringify(m, null, 1));

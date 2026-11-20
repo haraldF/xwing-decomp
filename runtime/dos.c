@@ -308,6 +308,10 @@ static ssize_t transfer(int fd, uint32_t base, uint32_t n, int writing)
 		}
 		first = MEM_SIZE - base;
 	}
+	if (!writing && wc_watch && wc_watch - base < n) { /* WC_WATCH: a file read over it */
+		fprintf(stderr, "wc: DOS read of %u bytes at %05x covers the watch %05x, after instruction %05x\n", n, base,
+			wc_watch, wc_last_ins);
+	}
 	ssize_t r = writing ? write(fd, M + base, first) : read(fd, M + base, first);
 	if (r < 0 || (uint32_t)r < first || first == n) return r;
 	ssize_t rest = writing ? write(fd, M, n - first) : read(fd, M, n - first);
