@@ -162,12 +162,22 @@ saves. Everything under `out/` is generated and ignored.
 ## State
 
 - Headless (instruction clock, 20000 instructions/ms): through the startup, sound init, the intro
-  (crawl, the Imperial officers, the fleet) and into the credits by ~tick 80000 (ticks are the 291 Hz
-  timer iMUSE programs), to "Special Thanks to George Lucas" at ~104000. Then, black, at tick 120996 a
-  divide by zero in section 0 (21219Ah, `div [bx+61eah]`) called from section 18: the game's pool
-  allocator (block table at DS:61BEh, sizes per class at DS:61EAh) frees a pointer it never handed out
-  (its class 0 has size 0). Not understood yet. Esc at tick 3000 (`3000:+esc,3010:-esc`) skips the intro.
-- Not tried yet: the window, keys (skipping the intro), the menus/concourse, flight, sound output.
+  (crawl, the Imperial officers, the fleet, Admiral Ackbar) and the credits by ~tick 80000 (ticks are the
+  291 Hz timer iMUSE programs), to "Special Thanks to George Lucas" at ~104000. Space skips a scene
+  (`3000:+space,3010:-space`, every 2000 ticks); Esc in the intro opens the Options dialog (its OK at
+  @112.171 with WC_MOUSE=1 resumes the intro), with the mouse pointer drawn.
+- After the intro, entering section 18 (BFRONT, linker overlay 14h), the game's pool allocator in section
+  0 (segment 2AE4h: block table at DS:61BEh, block counts per class at DS:61DAh, sizes at DS:61EAh) is
+  broken: played through, `div [bx+61eah]` at 21219Ah divides by a class size of 0 (tick 120996);
+  skipped with Space, a loop with interrupts off around 21288Bh never ends (ES=0004). Its
+  pointer-to-index routine (2AE4:0FB2, SAR/RCR) translates correctly. The cause is not found yet:
+  next, watch the table at DS:61BEh from the start for the first write that makes no sense.
+- Joystick: with the emulated stick (always present) the game asks for a calibration after the intro
+  ("Center Joystick and Press Button", then top/left, bottom/right), and after bottom/right starts
+  over: X-Wing reads port 201h only a few times per measurement, unlike Wing Commander's counting
+  (joystick.c), so the readings are probably out of its range. `WC_JOYSTICK=0` (none) skips it.
+- Not tried yet: the window (`npm run play`), the concourse and flight (BFLIGHT.OVL's sections 22-27),
+  sound output, GOG's own SB16/FM4 configuration.
 
 ## Conventions
 
