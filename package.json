@@ -1,0 +1,21 @@
+{
+  "name": "xwing-decomp",
+  "version": "0.1.0",
+  "private": true,
+  "license": "BSD-2-Clause",
+  "description": "Statically recompile LucasArts' X-Wing (BWING.EXE: Microsoft C, .RTLink overlays) to a native program with Ghidra",
+  "type": "module",
+  "scripts": {
+    "prepare-exe": "node src/cli.ts prepare",
+    "decompile": "node src/cli.ts decompile",
+    "recomp": "node src/cli.ts recomp",
+    "build": "node src/cli.ts build",
+    "typecheck": "tsc --noEmit",
+    "discover": "node src/cli.ts discover",
+    "play": "node src/cli.ts play"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^5.9.3"
+  }
+}

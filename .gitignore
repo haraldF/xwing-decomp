@@ -1,0 +1,23 @@
+node_modules/
+out/
+# never commit game files or anything derived from them
+*.EXE
+*.exe
+*.DRV
+*.LIB
+*.OBJ
+*.bin
+*.fidb
+*.png
+*.pkg
+.DS_Store
+*.swp
+roland-mt-32-roms/
+*.rom
+*.OVL
+*.ENG
+*.MDR
+*.WDR
+*.LFD
+*.gog
+*.iso

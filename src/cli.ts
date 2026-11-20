@@ -1,0 +1,398 @@
+// Usage: node src/cli.ts <command> [--exe file] [--out dir] [--seconds n]
+//   prepare      check BWING.EXE, read its overlay sections (src/xwing.ts) and write the analysis programs:
+//                out/BWING.EXE, out/sections/Snn.EXE (the image with section nn and its ancestors in place)
+//                and their manifests in out/manifests/
+//   decompile    prepare, then import and analyze them all in a Ghidra project (out/ghidra)
+//   recomp       translate the analyzed programs to C (out/recomp/) and build out/bin/xwing
+//   build        only (re)build out/bin/xwing from out/recomp/ and runtime/ (CMake, in out/build/)
+//   discover     run out/bin/xwing headless (each run for --seconds, default 60; WC_KEYS etc. from the
+//                environment); when it reaches code that wasn't recompiled, add that entry point to
+//                entries.txt, recompile, repeat; code the game loads at runtime (drivers) is captured
+//                to out/loaded/ and recompiled too
+//   play         the same in the window, for playing: after each recompile the game starts again
+//                (arguments after "play" go to the game)
+
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { findGhidra, runHeadless } from "./ghidra.ts";
+import { hex, lineage, parseXwing, sectionExe, VIRT_STRIDE, type XwingProgram } from "./xwing.ts";
+
+const root = path.resolve(import.meta.dirname, "..");
+const { positionals, values } = parseArgs({
+  allowPositionals: true,
+  options: {
+    exe: { type: "string" },
+    out: { type: "string", default: path.join(root, "out") },
+    seconds: { type: "string", default: "60" },
+  },
+});
+
+// The program this project recompiles, the GOG release's (by SHA-256): other releases differ in code
+// and data, so the addresses in the entries file and the runtime would be wrong.
+// cycles: the default speed (instructions per ms); loadSeg: where the runtime loads it (WC_LOAD_SEG).
+const game = {
+  exe: "BWING.EXE",
+  dir: "../game-xwing/game",
+  sha256: "698ffe66c41cab6dfbf1b6e316eb337754a8fa52bbe2f8a913a7a3f550a136ae",
+  cycles: 20000,
+  loadSeg: 0x200,
+  /** Microsoft C's DGROUP: the startup code loads it ("mov di,3f1c" at 0387:0023) */
+  dgroup: 0x3f1c,
+  /** p-code ops the generator can't translate, by summary, known to be harmless: data decoded as x87
+   * instructions (FIADD, FDIVR) in fragments. More means code it can't translate. */
+  unhandled: { s16: 2, s19: 18, s21: 2, s22: 2 } as Record<string, number>,
+};
+const exePath = path.resolve(values.exe ?? path.join(root, game.dir, game.exe));
+const gameDir = path.dirname(exePath);
+
+const command = positionals[0];
+const out = path.resolve(values.out);
+const manifestsDir = path.join(out, "manifests");
+const sectionsDir = path.join(out, "sections");
+const mainExe = path.join(out, game.exe);
+const projectDir = path.join(out, "ghidra");
+const scriptPath = path.join(root, "ghidra_scripts");
+const projectName = "XW";
+const recompDir = path.join(out, "recomp");
+const entriesFile = path.join(root, "entries.txt"); // kept in the repository
+const bin = path.join(out, "bin", "xwing");
+
+interface ManifestSegment { seg: number; size: number; minOff: number; kind: "code" | "data"; name: string }
+interface Manifest {
+  source: string;
+  entry: { cs: number; ip: number };
+  stack: { ss: number; sp: number };
+  dgroup: number;
+  segments: ManifestSegment[];
+  /** VROOM overlays (wc-decomp): none here */
+  overlays: never[];
+  /** the overlay area (segments) and the manager's section records (segment:offset, 18 bytes each) */
+  area: { lo: number; hi: number };
+  records: { seg: number; off: number; size: number; count: number };
+  /** the size of the load image (bytes) */
+  programSize: number;
+  /** this program's section (null: the resident program) and the sections whose code is in place */
+  section: SectionInfo | null;
+  lineage: SectionInfo[];
+  sections: SectionInfo[];
+}
+interface SectionInfo {
+  index: number; number: number; file: string; seg: number; paras: number; parent: number; virt: number;
+  thunks: { seg: number; off: number; targetSeg: number; targetOff: number }[];
+}
+
+const readOverlay = (name: string): Buffer => readFileSync(path.join(gameDir, name));
+const sectionName = (i: number): string => `S${String(i).padStart(2, "0")}`;
+
+function readProgram(): XwingProgram {
+  const file = readFileSync(exePath);
+  const sha = createHash("sha256").update(file).digest("hex");
+  if (sha !== game.sha256) {
+    throw new Error(`${exePath} is not the expected ${game.exe} (SHA-256 ${sha}, expected ${game.sha256}); ` +
+      "this project needs the GOG release's (X-Wing Collector's CD)");
+  }
+  return parseXwing(file, readOverlay);
+}
+
+/** The code segments: the segment values of relocations and thunks in the code, and the entry's. */
+function codeSegments(lo: number, hi: number, relocs: { seg: number; off: number }[], image: Buffer,
+  extra: number[]): ManifestSegment[] {
+  const segs = new Set<number>(extra);
+  for (const r of relocs) {
+    const v = image.readUInt16LE(r.seg * 16 + r.off);
+    if (v >= lo && v < hi) segs.add(v);
+  }
+  const sorted = [...segs].sort((a, b) => a - b);
+  return sorted.map((seg, i) => ({
+    seg, size: ((sorted[i + 1] ?? hi) - seg) * 16, minOff: 0, kind: "code" as const, name: `code_${hex(seg)}`,
+  }));
+}
+
+function doPrepare(): XwingProgram {
+  const p = readProgram();
+  mkdirSync(manifestsDir, { recursive: true });
+  mkdirSync(sectionsDir, { recursive: true });
+  writeFileSync(mainExe, readFileSync(exePath));
+  const h = p.mz.header;
+  const infos: SectionInfo[] = p.sections.map((s) => ({
+    index: s.index, number: s.number, file: s.file, seg: s.seg, paras: s.paras, parent: s.parent, virt: s.virt,
+    thunks: p.thunks.filter((t) => t.section === s.index).map((t) => ({ seg: t.seg, off: t.off, targetSeg: t.targetSeg, targetOff: t.targetOff })),
+  }));
+  const resident = codeSegments(0, p.residentEnd, p.mz.relocs, p.mz.image, [0, h.cs]);
+  const base = {
+    source: exePath,
+    entry: { cs: h.cs, ip: h.ip },
+    stack: { ss: h.ss, sp: h.sp },
+    dgroup: game.dgroup,
+    overlays: [],
+    area: { lo: p.areaLo, hi: p.areaHi },
+    records: { seg: 0x667, off: 0xb1b, size: 18, count: p.sections.length },
+    programSize: p.mz.image.length,
+    sections: infos,
+  };
+  const main: Manifest = { ...base, segments: resident, section: null, lineage: [] };
+  writeFileSync(path.join(manifestsDir, "BWING.json"), JSON.stringify(main, null, 1));
+  for (const s of p.sections) {
+    const chain = lineage(p, s);
+    const exe = sectionExe(p, s, readOverlay);
+    writeFileSync(path.join(sectionsDir, `${sectionName(s.index)}.EXE`), exe);
+    const image = exe.subarray(exe.readUInt16LE(8) * 16);
+    const segs = [...resident];
+    for (const x of chain) {
+      const thunkSegs = p.thunks.filter((t) => t.section === x.index).map((t) => t.targetSeg);
+      segs.push(...codeSegments(x.seg, x.seg + x.paras, x.relocs.concat(p.mz.relocs), image, [x.seg, ...thunkSegs]));
+    }
+    const m: Manifest = { ...base, segments: segs, section: infos[s.index]!, lineage: chain.map((x) => infos[x.index]!) };
+    writeFileSync(path.join(manifestsDir, `${sectionName(s.index)}.json`), JSON.stringify(m, null, 1));
+  }
+  console.log(`${p.sections.length} sections, ${p.thunks.length} thunks; overlay area ${hex(p.areaLo)}-${hex(p.areaHi)}`);
+  return p;
+}
+
+// Code the game loads at runtime, captured from memory and recompiled at a virtual segment each.
+interface Driver { name: string; seg: number; file: string }
+const loadedDir = path.join(out, "loaded");
+const capturesDir = path.join(loadedDir, "captures");
+const driversFile = path.join(loadedDir, "drivers.json");
+const readDrivers = (): Driver[] => (existsSync(driversFile) ? JSON.parse(readFileSync(driversFile, "utf8")) : []);
+// Which virtual segment each driver gets, by a hash of its first 1 KB (kept in the repository, since the
+// driver entry points in entries.txt depend on it, and captures come in any order).
+const driverIdsFile = path.join(root, "drivers.txt");
+const driverHash = (image: Buffer): string => createHash("sha256").update(image.subarray(0, 1024)).digest("hex").slice(0, 16);
+const readDriverIds = (): { name: string; hash: string }[] =>
+  (existsSync(driverIdsFile) ? readFileSync(driverIdsFile, "utf8").split("\n") : [])
+    .map((l) => l.replace(/#.*/, "").trim().split(/\s+/))
+    .filter((w) => w.length >= 2)
+    .map(([name, hash]) => ({ name: name!, hash: hash! }));
+
+const importDriver = (d: Driver): Promise<void> =>
+  runHeadless(findGhidra(), [
+    projectDir, `${projectName}/loaded`,
+    "-import", path.join(loadedDir, d.file), "-overwrite",
+    "-loader", "BinaryLoader", "-loader-baseAddr", `${hex(d.seg & 0xffff)}:0000`, "-processor", "x86:LE:16:Real Mode",
+    "-scriptPath", scriptPath, "-preScript", "WcDriverEntries.java", entriesFile, d.seg.toString(16),
+  ]);
+
+/** wc_drivers.c: the runtime's list of recompiled drivers. */
+function writeDriverList(drivers: Driver[]): void {
+  const lines = ["/* Generated by cli.ts: the recompiled drivers. */", '#include "wc_rt.h"', ""];
+  for (const d of drivers) lines.push(`extern const struct wc_driver wc_drv_${d.name};`);
+  const items = drivers.map((d) => `&wc_drv_${d.name}`);
+  lines.push(`const struct wc_driver *const wc_drivers[${Math.max(drivers.length, 1)}] = { ${items.join(", ") || "0"} };`);
+  lines.push(`const uint32_t wc_driver_count = ${drivers.length};`, "");
+  writeIfChanged(path.join(recompDir, "wc_drivers.c"), lines.join("\n"));
+}
+
+/** wc_sections.c: the recompiled sections and where the overlay manager keeps their state. */
+function writeSectionList(m: Manifest): void {
+  const lines = ["/* Generated by cli.ts: the recompiled overlay sections. */", '#include "wc_rt.h"', ""];
+  const names: string[] = [];
+  for (const s of m.sections) {
+    if (!existsSync(path.join(recompDir, `sec_${sectionName(s.index).toLowerCase()}_tables.c`))) continue;
+    lines.push(`extern const struct wc_section wc_sec_${s.index};`);
+    names.push(`&wc_sec_${s.index}`);
+  }
+  lines.push(`const struct wc_section *const wc_sections[${Math.max(names.length, 1)}] = { ${names.join(", ") || "0"} };`);
+  lines.push(`const uint32_t wc_section_count = ${names.length};`);
+  lines.push("/* in the image at 1000:0000 */");
+  lines.push(`const uint32_t wc_area_lo = 0x${((0x1000 + m.area.lo) * 16).toString(16)}, wc_area_hi = 0x${((0x1000 + m.area.hi) * 16).toString(16)};`);
+  lines.push(`const uint32_t wc_section_records = 0x${((0x1000 + m.records.seg) * 16 + m.records.off).toString(16)};`);
+  lines.push(`const uint32_t wc_section_record_count = ${m.records.count};`, "");
+  writeIfChanged(path.join(recompDir, "wc_sections.c"), lines.join("\n"));
+}
+
+function writeIfChanged(file: string, text: string): void {
+  if (!existsSync(file) || readFileSync(file, "utf8") !== text) writeFileSync(file, text);
+}
+
+/** wc_program.c: what the runtime needs from the program's EXE header and name. */
+function writeProgram(): void {
+  const m = JSON.parse(readFileSync(path.join(manifestsDir, "BWING.json"), "utf8")) as Manifest;
+  const h = (n: number): string => `0x${hex(n)}`;
+  writeIfChanged(path.join(recompDir, "wc_program.c"), [
+    "/* Generated by cli.ts: the program's start, from its EXE header. */",
+    '#include "wc_rt.h"', "",
+    `const struct wc_program wc_program = { "${game.exe}", ${h(m.entry.cs)}, ${h(m.entry.ip)}, ${h(m.stack.ss)}, ${h(m.stack.sp)},`,
+    `\t0, 0, ${game.cycles}, ${h(game.loadSeg)}, 0 };`,
+    "",
+  ].join("\n"));
+  writeSectionList(m);
+}
+
+/** Runs the generator, which writes its summary last: analyzeHeadless succeeds even when the script
+ * throws, so without the summary the generator didn't finish. */
+async function generate(args: string[], summaries: string[], what: string): Promise<void> {
+  for (const f of summaries) rmSync(f, { force: true });
+  await runHeadless(findGhidra(), args);
+  for (const f of summaries) {
+    if (!existsSync(f)) throw new Error(`the generator (WcRecomp.java) didn't finish ${what} (${path.basename(f)}): see Ghidra's output above`);
+    const s = JSON.parse(readFileSync(f, "utf8")) as { unhandled: number };
+    const known = game.unhandled[path.basename(f).replace(/^summary_?|\.json$/g, "")] ?? 0;
+    if (s.unhandled > known) {
+      throw new Error(`the generator met ${s.unhandled} p-code ops it can't translate in ${path.basename(f)} ` +
+        `(${known} are known): see "unhandled" in the generated C`);
+    }
+  }
+}
+
+async function doRecomp(): Promise<void> {
+  mkdirSync(recompDir, { recursive: true });
+  const m = JSON.parse(readFileSync(path.join(manifestsDir, "BWING.json"), "utf8")) as Manifest;
+  await generate([
+    projectDir, projectName,
+    "-process", game.exe, "-noanalysis", "-readOnly",
+    "-scriptPath", scriptPath,
+    "-postScript", "WcRecomp.java", manifestsDir, recompDir, entriesFile,
+  ], [path.join(recompDir, "summary.json")], game.exe);
+  // every section program in one run (the script finds each one's manifest by the program's name)
+  await generate([
+    projectDir, `${projectName}/sections`,
+    "-process", "-noanalysis", "-readOnly",
+    "-scriptPath", scriptPath,
+    "-postScript", "WcRecomp.java", manifestsDir, recompDir, entriesFile,
+  ], m.sections.map((s) => path.join(recompDir, `summary_${sectionName(s.index).toLowerCase()}.json`)), "the sections");
+  const drivers = readDrivers();
+  for (const d of drivers) {
+    await generate([
+      projectDir, `${projectName}/loaded`,
+      "-process", d.file, "-noanalysis", "-readOnly",
+      "-scriptPath", scriptPath,
+      "-postScript", "WcRecomp.java", "driver", recompDir, d.name, entriesFile,
+    ], [path.join(recompDir, `summary_${d.name}.json`)], `driver ${d.name}`);
+  }
+  await doBuild();
+}
+
+async function doBuild(): Promise<void> {
+  writeProgram();
+  writeDriverList(readDrivers());
+  const buildDir = path.join(out, "build");
+  const binDir = path.join(out, "bin");
+  if (!existsSync(path.join(buildDir, "CMakeCache.txt"))) {
+    const ninja = spawnSync("ninja", ["--version"]).status === 0 ? ["-G", "Ninja"] : [];
+    await exec("cmake", ["-S", root, "-B", buildDir, ...ninja, `-DWC_RECOMP_DIR=${recompDir}`, `-DWC_BIN_DIR=${binDir}`,
+      "-DWC_NAME=xwing"]);
+  }
+  await exec("cmake", ["--build", buildDir]);
+  console.log(`built ${bin}`);
+}
+
+async function main(): Promise<void> {
+  switch (command) {
+    case "prepare":
+      doPrepare();
+      break;
+    case "decompile": {
+      doPrepare();
+      mkdirSync(projectDir, { recursive: true });
+      const scripts = [
+        "-scriptPath", scriptPath,
+        "-preScript", "WcSetup.java", manifestsDir,
+        "-postScript", "WcSwitches.java", manifestsDir,
+        "-analysisTimeoutPerFile", "7200",
+      ];
+      await runHeadless(findGhidra(), [projectDir, projectName, "-import", mainExe, "-overwrite", "-loader", "MzLoader", ...scripts]);
+      await runHeadless(findGhidra(), [projectDir, `${projectName}/sections`,
+        "-import", ...readdirSync(sectionsDir).filter((f) => f.endsWith(".EXE")).sort().map((f) => path.join(sectionsDir, f)),
+        "-overwrite", "-loader", "MzLoader", ...scripts]);
+      break;
+    }
+    case "recomp":
+      await doRecomp();
+      break;
+    case "build":
+      await doBuild();
+      break;
+    case "discover":
+    case "play":
+      await discover(command === "play");
+      break;
+    default:
+      console.error("usage: node src/cli.ts <prepare|decompile|recomp|build|discover|play> [--exe file] [--out dir] [--seconds n]");
+      process.exit(2);
+  }
+}
+
+async function discover(play: boolean): Promise<void> {
+  // play: in the window, without a time limit, at the normal speed; the game starts again after each recompile
+  mkdirSync(capturesDir, { recursive: true });
+  for (let round = 1; round <= 50; round++) {
+    const env = play ? { ...process.env, WC_LOADED_DIR: capturesDir }
+      : { ...process.env, WC_LOADED_DIR: capturesDir, WC_HEADLESS: "1" };
+    const res = spawnSync(bin, [gameDir, ...positionals.slice(1)], {
+      encoding: "utf8", timeout: play ? undefined : Number(values.seconds) * 1000, env,
+      stdio: ["inherit", play ? "inherit" : "pipe", "pipe"], maxBuffer: 1 << 28,
+    });
+    if (play) process.stderr.write(res.stderr ?? "");
+    const loaded = /wc: call into code loaded at runtime at ([0-9a-f]{4}):([0-9a-f]{4})/.exec(res.stderr ?? "");
+    const capture = /wc: saved loaded code to (.+)/.exec(res.stderr ?? "")?.[1];
+    if (res.status === 5 && loaded && capture) {
+      const off = parseInt(loaded[2]!, 16);
+      const image = readFileSync(capture);
+      const drivers = readDrivers();
+      const same = drivers.find((d) =>
+        readFileSync(path.join(loadedDir, d.file)).subarray(off, off + 64).equals(image.subarray(off, off + 64)));
+      if (same) {
+        console.log(`round ${round}: code at ${loaded[1]}:${loaded[2]} looks like driver ${same.name}, but it ` +
+          "wasn't recognised (modified in memory?):");
+        console.log((res.stderr ?? "").split("\n").slice(-8).join("\n"));
+        break;
+      }
+      const hash = driverHash(image);
+      const ids = readDriverIds();
+      let name = ids.find((i) => i.hash === hash)?.name;
+      if (!name) {
+        // drivers get virtual segments past the image (1000:0000 + the load image): from 6000h on
+        let seg = 0x6000;
+        while (ids.some((i) => i.name === `d${hex(seg)}`)) seg += 0x1000;
+        name = `d${hex(seg)}`;
+        appendFileSync(driverIdsFile, `${name} ${hash}\n`);
+      }
+      const seg = parseInt(name.slice(1), 16);
+      const d: Driver = { name, seg, file: `${name}.bin` };
+      writeFileSync(path.join(loadedDir, d.file), image);
+      writeFileSync(driversFile, JSON.stringify([...drivers, d], null, 2));
+      appendFileSync(entriesFile, `${(seg * 16 + off).toString(16)}\n`);
+      console.log(`round ${round}: new code loaded at runtime (${loaded[1]}:${loaded[2]}), recompiling it as ${d.name}`);
+      await importDriver(d);
+      await doRecomp();
+      continue;
+    }
+    const missing = /wc: missing code at ([0-9a-f]+)/.exec(res.stderr ?? "")?.[1];
+    if (res.status !== 4 || !missing) {
+      if (play) break;
+      const timedOut = (res.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+      console.log(`round ${round}: ` + (timedOut ? `xwing was still running after ${values.seconds} s, no missing code so far`
+        : `xwing stopped (exit ${res.status ?? res.signal}):`));
+      console.log((res.stderr ?? "").split("\n").slice(-12).join("\n"));
+      break;
+    }
+    const known = existsSync(entriesFile) ? readFileSync(entriesFile, "utf8").split(/\s+/) : [];
+    if (known.includes(missing)) {
+      console.log(`round ${round}: missing code at ${missing} again; the generator could not recompile it:`);
+      console.log((res.stderr ?? "").split("\n").slice(-12).join("\n"));
+      break;
+    }
+    const at = parseInt(missing, 16);
+    const where = at >= 0x200000 ? ` (section ${Math.floor((at - 0x200000) / VIRT_STRIDE)})` : "";
+    console.log(`round ${round}: missing code at ${missing}${where}, adding it as an entry point`);
+    appendFileSync(entriesFile, `${missing}\n`);
+    await doRecomp();
+  }
+}
+
+function exec(cmd: string, args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { stdio: ["ignore", "inherit", "inherit"] });
+    child.on("error", reject);
+    child.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`${cmd} ${args.join(" ")} failed (${code})`))));
+  });
+}
+
+main().catch((err: unknown) => {
+  console.error(err instanceof Error ? err.message : err);
+  process.exit(1);
+});
