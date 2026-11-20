@@ -74,6 +74,10 @@ int ems_enabled(void)
 	return store != NULL;
 }
 
+#ifndef __EMSCRIPTEN__
+static int go_shared(void);
+#endif
+
 void ems_init(void)
 {
 	const char *e = getenv("WC_EMS");
@@ -88,6 +92,12 @@ void ems_init(void)
 	handle[0].open = 1; /* handle 0: the operating system's, no pages */
 	for (int i = 0; i < JEMM_PHYS; i++) frames[0][i] = frames[1][i] = NONE;
 	upper = malloc(UPPER);
+#ifndef __EMSCRIPTEN__
+	/* X-Wing slides a window of pages through the frame, one page in two physical pages for a while,
+	 * which copying pages in and out can't keep in step (its screen's shadow buffer went stale): map
+	 * them for real from the start (wc-decomp waits for JEMM: WC1's two-player view forks) */
+	go_shared();
+#endif
 }
 
 /* VGA memory as the screen shows it: not the EMS pages over it in JEMM's mode */

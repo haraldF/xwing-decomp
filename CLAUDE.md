@@ -92,12 +92,82 @@ saves. Everything under `out/` is generated and ignored.
 - Missing code in a section is reported at its virtual address (`wc: missing code at 2xxxxx`); `discover`
   adds it to entries.txt and WcRecomp seeds it in that section's program.
 
-## Sound
+## Generator fixes found here (they apply to wc-decomp too)
 
-- iMUSE (LucasArts): IMUSE.ENG (MZ, "Copyright 1993 LucasArts") plus music drivers *.MDR (FM2, FM4,
-  ROLAND, GMIDI, AWEMID, SNDSCAPE) and wave drivers *.WDR (SB16, SBPRO, SBCLONE, SB2CLONE, PAS, AWEWAV,
-  SNDSCAPE), all small MZ files loaded at runtime; SETMUSE.INI (written by SETMUSE.EXE: driver names and
-  port/IRQ/DMA) picks them, SETMUSE.NON is "no sound". How they are loaded is not known yet.
+- CALL/CALLF push the return offset Ghidra computes from its fake CS (the address rounded down to 64 KB):
+  0387:00B8 pushed 392Dh instead of 00BDh. Harmless while nothing reads return addresses, but MSC's
+  `_setargv` returns through the saved address and the overlay thunks find their section at [ret+5].
+  WcRecomp now replaces that constant (COPY or STORE of inst_next & FFFFh in a CALL) with the real
+  offset ("return offset fixes", ~370 in the resident code). wc-decomp has the same latent bug.
+- Microsoft C's `__chkstk` (0387:02BE, called at function entry with the frame size in AX) pops its
+  return address, moves SP down and returns with `push dx; push cx; retf`. The push+RETF rule (a jump,
+  from Privateer's sound code) ran the rest of the caller nested inside it, then again: SP came out 20h
+  off after sprintf. A push+RETF to the address the current call returns to (is_return) is a return.
+- Microsoft C's switch: `cmp ax,N; jbe +3; jmp default (or ja default); shl ax,1; xchg ax,bx;
+  jmp cs:[bx+table]` (WcSwitches.caseCount follows the XCHG, WcRecomp.mscCaseCount reads the bytes).
+  printf's state machine (0387:0E28, `jmp cs:[bx+0dc6]` indexed through XLAT tables) has no bound and
+  stays a dynamic jump; its cases came from discover.
+- Data decoded as x87 code in some section fragments: `unhandled` in cli.ts lists the known counts.
+
+## DOS and PC additions
+
+- INT 21h AX=4B03h (load overlay): the iMUSE modules. AH=1Bh/1Ch/36h (disk space). INT 2Fh: MSCDEX
+  with one CD drive, D: (AX=1500h, 150Bh, 150Ch, 150Dh; the game opens `d:\bwing.exe` to check the CD),
+  nothing else installed (AX=1600h: no Windows, which the wave drivers ask).
+- EMS: the game opens the device `EMMXXXX0` as a file, then IOCTL 4407h; without it, "Not Enough
+  Memory!" (conventional memory alone: 33F1h paragraphs free). dos.c opens /dev/null for it.
+- EMS pages are mapped for real (ems.c's shared mmap file) from the start, not only after a JEMM call
+  as in wc-decomp: X-Wing slides a window of pages through the frame (7Ch-7Fh into slots 0-3, then
+  7Eh/7Fh into 0/1), one page in two slots for a while, and copying pages in and out wrote stale
+  copies back. Its screen copier compares the back buffer with a shadow copy in the frame (E060h) and
+  writes only changed words to A000h, so the scrolling credits smeared. X-Wing never forks, so the
+  reason wc-decomp waits doesn't apply.
+- Microsoft C's int86 puts `int n; retf` on the stack (CS = SS): `int_thunk` takes that form too.
+- Not emulated yet: the VGA sequencer, CRTC and graphics controller (3C4h/3C5h, 3D4h/3D5h,
+  3CEh/3CFh), only the DAC and 3DAh.
+
+## Sound (iMUSE)
+
+- IMUSE.ENG (MZ, "Copyright 1993 LucasArts") plus music drivers *.MDR (FM2, FM4, ROLAND, GMIDI,
+  AWEMID, SNDSCAPE) and wave drivers *.WDR (SB16, SBPRO, SBCLONE, SB2CLONE, PAS, AWEWAV, SNDSCAPE), small
+  MZ modules (one code segment, a data segment their relocations point to) that the game loads with
+  DOS AX=4B03h into memory it allocates, and calls through the engine's entry (resident 0143:0006 is
+  init: -1 is "Error in Sound Config! Run setmuse!").
+- SETMUSE.INI: the music and wave drivers' names (14 bytes each), then a record per driver of 30 bytes:
+  the name, then port, IRQ, DMA, ..., HDMA words (FFFFh unset). GOG's: FM4.MDR and SB16.WDR at 220h,
+  IRQ 7, DMA 1, HDMA 5. SB16.WDR fails with the runtime's card (original Sound Blaster at IRQ 5: no
+  DSP 4.x, no SB16 mixer), so the test folder's SETMUSE.INI names SBCLONE.WDR (220h, IRQ 5, DMA 1).
+  FM4 is OPL3 four-operator music; opl.c only has 388h/389h (Nuked-OPL3 could do the second bank at
+  38Ah/38Bh).
+- The game loads the engine twice (511Dh, then 5E96h) and the first never puts INT 8 back, so the
+  second chains to the first's handler, still in memory (as on DOS).
+- Drivers with relocations (cpu.c, dos.c, WcRecomp driver mode): dos.c remembers each 4B03h load (seg,
+  factor, relocated words); a capture is saved without the factor plus a `.rel` list; the generator emits
+  their relocated constants as `value + wc_dreloc_<name>`; the runtime matches a driver at any segment
+  by adding the factor to the reference bytes and sets its variable when it registers it. (Two copies of
+  one driver at once share that variable: the engine's second copy runs while the first's timer handler
+  still does, but that handler has no relocated constants.)
+- discover tells drivers apart by the hash of their first 1 KB (iMUSE's all start with the same C code)
+  and refuses "drivers" in the interrupt vectors (a call through a null far pointer).
+
+## Pitfalls running it
+
+- Headless runs read keys from the terminal: in a shell loop or the background, give stdin
+  `</dev/null`, or the process stops at once (no screenshot, nothing printed).
+- zsh: `WC_KEYS=$t:quit` is `$t` with the `:q` modifier; write `"${t}:quit"`.
+- discover's first round runs the existing binary: `npm run build` after runtime changes.
+- Never rewrite entries.txt or drivers.txt by opening them for writing before reading them (that wiped
+  them once and discover renumbered the drivers).
+
+## State
+
+- Headless (instruction clock, 20000 instructions/ms): through the startup, sound init, the intro
+  (crawl, the Imperial officers, the fleet) and into the credits by ~tick 80000 (ticks are the 291 Hz
+  timer iMUSE programs), to "Special Thanks to George Lucas" at ~104000. Then, black, at tick 120996 a
+  divide by zero in section 0 (21219Ah, `div [bx+61eah]`) called from section 18: the game's pool
+  allocator (block table at DS:61BEh, sizes per class at DS:61EAh) frees a pointer it never handed out
+  (its class 0 has size 0). Not understood yet. Esc at tick 3000 (`3000:+esc,3010:-esc`) skips the intro.
+- Not tried yet: the window, keys (skipping the intro), the menus/concourse, flight, sound output.
 
 ## Conventions
 
