@@ -1221,7 +1221,11 @@ public class WcRecomp extends GhidraScript {
 
 	/** An instruction start inside a Ghidra function, i.e. code that is emitted anyway. */
 	private boolean recompiled(Address a) {
-		return getInstructionAt(a) != null && getFunctionContaining(a) != null;
+		// (X-Wing) by a function this program emits: an ancestor section's function, as Ghidra decoded it,
+		// can run on into a section's code (section 5's epilogue at 34171e, a jump target its own function
+		// never reached), and the seed was dropped as recompiled
+		Function f = getFunctionContaining(a);
+		return getInstructionAt(a) != null && f != null && emitted(f.getEntryPoint().getOffset());
 	}
 
 	private StringBuilder fileFor(long entry, Map<String, StringBuilder> files) {

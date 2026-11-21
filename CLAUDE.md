@@ -301,7 +301,18 @@ saves. Everything under `out/` is generated and ignored.
   ship's name at 192,165, clicked from 170000; the room comes at ~169000), and the clock running out after
   8 minutes (straight ahead, and weaving at random with fire: the debriefing). Scripts: scratchpad-style
   generators of WC_KEYS, see the session notes; random flying never passed or missed a gate.
-- Not tried yet: passing or missing gates, hitting targets, higher levels, missions.
+- Tour of Duty, mission 1 (headless, WC_MOUSE=1): the briefing by ~184000 (Rewind/Stop/Play at
+  110/155/200,155, pages at 105/210,187); the door on the right `186000:@305.120` + a click: the pilot
+  assignment (flight groups at 87/232,99, roster pages 87/232,187); the hangar on the right `197000:
+  @290.100` + a click launches, the cockpit by ~206000. Four minutes of weaving, firing, targeting and
+  weapon keys; Esc: the in-flight options (every toggle twice, the pages, Return to Simulator at 80,185;
+  Exit to DOS at 230,185 ends the program with DOS 4Ch, errorlevel 3); alt-E ejects: "The Mission was a
+  Failure!" debriefing, its door (270,100) back to the briefing. No missing code left on these paths.
+  Alt-Q does nothing.
+- Generator: a seed counted as "recompiled" when Ghidra had an instruction there in any function, even
+  an ancestor section's that runs on into this section's code and isn't emitted here: section 5's
+  34171e (an epilogue its own function never reached) was dropped every round. Only emitted functions count.
+- Not tried yet: passing or missing gates, hitting targets, dying, winning a mission, later missions.
 
 ## Conventions
 
