@@ -464,6 +464,12 @@ _Noreturn void host_run(void (*game)(void))
 			}
 		}
 		roll_repeat();
+		/* captured in full screen, and while the game steers by the mouse's movement (X-Wing's flight):
+		 * in a window the pointer would stop at the window's edge, and with it the steering */
+		int capture = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) || pc_mouse_wants_motion();
+		if (capture != SDL_GetWindowRelativeMouseMode(window) && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
+			SDL_SetWindowRelativeMouseMode(window, capture);
+		}
 		present(); /* waits for the display's refresh */
 	}
 }

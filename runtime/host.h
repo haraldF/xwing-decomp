@@ -26,6 +26,9 @@ int pc_in_flight(void);
 void pc_mouse(int x, int y, int buttons);
 /* Mouse movement by dx, dy picture pixels from wherever the pointer is (full screen). */
 void pc_mouse_move(int dx, int dy, int buttons);
+/* Whether the game steers by the mouse's movement now (it reads the motion counters: X-Wing in flight),
+ * so the host should capture the mouse and send movement, which the edges of the window would stop. */
+int pc_mouse_wants_motion(void);
 /* The game controller as joystick A: x and y -1000..1000 (0 centred, -1000 left and up); roll
  * likewise (a flight stick's twist, -1000 to the left), which the PC joystick doesn't have: it sets
  * the roll rate in flight; buttons: 1 and 2 the joystick's buttons. */

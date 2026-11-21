@@ -189,6 +189,17 @@ saves. Everything under `out/` is generated and ignored.
 - discover tells drivers apart by the hash of their first 1 KB (iMUSE's all start with the same C code)
   and refuses "drivers" in the interrupt vectors (a call through a null far pointer).
 
+## Mouse (runtime/mouse.c, host_sdl.c)
+
+- The menus use the pointer's position (AX=3, AX=4 to place it); flight steers by its movement: each
+  frame section 22 reads the motion counters (AX=0Bh, 799081, called from 783230) into DS:C2A8h/C2B0h,
+  clamped to +-BFh/+-7Fh, as that frame's turn. The counters were the clamped pointer's movement, so at
+  the top edge further movement counted nothing ("I can move the X-wing up once, never again"); in a
+  window the Mac's pointer also leaves the window. Now the counters count the movement itself, and the
+  window captures the mouse (SDL relative mode, the Mac pointer hidden) while the game has read them in
+  the last 0.3 s (`pc_mouse_wants_motion`), as in full screen. Mouse speed: Cmd+Left/Right.
+- WC_KEYS `~dx.dy` moves the mouse by dx, dy (as captured); `@x.y` places it.
+
 ## Pitfalls running it
 
 - Headless runs read keys from the terminal: in a shell loop or the background, give stdin

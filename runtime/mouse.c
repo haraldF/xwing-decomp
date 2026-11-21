@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "host.h"
 #include "net.h"
@@ -60,19 +61,33 @@ static int visible = -1;     /* cursor shown when >= 0; this driver draws none (
 
 static int clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+/* When the program last read the motion counters (real time): it steers by them (X-Wing's flight;
+ * its menus use the position), so the host captures the mouse meanwhile. */
+static _Atomic uint64_t motion_read_ns;
+
+int pc_mouse_wants_motion(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	uint64_t now = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec, last = atomic_load(&motion_read_ns);
+	return last && now - last < 300000000u;
+}
+
 /* Apply the host's events (called before every INT 33h service). */
 static void drain(void)
 {
 	uint32_t head = atomic_load_explicit(&events_head, memory_order_relaxed);
 	while (head != atomic_load_explicit(&events_tail, memory_order_acquire)) {
-		int ex = events[head % 256].x, ey = events[head % 256].y;
-		int nx = events[head % 256].relative ? x + ex * 2 : ex * 2, ny = events[head % 256].relative ? y + ey : ey;
+		int ex = events[head % 256].x, ey = events[head % 256].y, rel = events[head % 256].relative;
+		int nx = rel ? x + ex * 2 : ex * 2, ny = rel ? y + ey : ey;
+		/* the motion counters count the movement, also where the pointer stops at an edge (X-Wing steers
+		 * by them: at the top edge it could pitch up only once) */
+		mickey_x += rel ? ex * 2 : nx - x;
+		mickey_y += (rel ? ey : ny - y) * 2;
 		nx = clamp(nx, min_x, max_x);
 		ny = clamp(ny, min_y, max_y);
 		uint8_t nb = events[head % 256].buttons;
 		head++;
-		mickey_x += nx - x;
-		mickey_y += (ny - y) * 2;
 		x = nx;
 		y = ny;
 		for (int b = 0; b < 3; b++) {
@@ -225,11 +240,16 @@ void mouse_int(uint32_t at)
 		max_y = (int16_t)(cx < dx ? dx : cx);
 		y = clamp(y, min_y, max_y);
 		break;
-	case 0x0b: /* motion counters */
+	case 0x0b: { /* motion counters */
+		struct timespec ts;
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		atomic_store(&motion_read_ns, (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec);
+		if (wc_trace && (mickey_x || mickey_y)) fprintf(stderr, "wc: mouse motion %d,%d at %d,%d\n", mickey_x, mickey_y, x, y);
 		wr(R_CX, 2, (uint16_t)mickey_x);
 		wr(R_DX, 2, (uint16_t)mickey_y);
 		mickey_x = mickey_y = 0;
 		break;
+	}
 	case 0x0c: /* event handler ES:DX for the events in CX */
 	case 0x14: { /* the same, giving back the old one */
 		uint16_t m = handler_mask, s = handler_seg, o = handler_off;
