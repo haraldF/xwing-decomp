@@ -260,7 +260,15 @@ saves. Everything under `out/` is generated and ignored.
   buttons from port 201h) into DS:703C/703E (x, y, -7Fh..7Fh) and 7040 (buttons); FUN_1bf1_000e makes
   C642 = x * 78h, C64A = y * 32h, C710 = buttons (| the mouse's). FUN_2ac1_058e rolls when C710 & 0Eh
   is 2 (button 2 alone): FUN_2c1b_0c0c then skips the yaw. The rate BFCC moves towards C642 in steps
-  and is reset to 0 whenever the mode changes, so x and button 2 arriving in one frame never yaw.
+  and is reset to 0 whenever the mode changes.
+- But button 2 is "tap to target, hold to roll": FUN_2ac1_0004 adds each frame's time (C802, ~0.9 per
+  tick of the 291 Hz timer) to BFD2 while it is held and clears its bit in C710 until BFD2 reaches 4Eh
+  (~0.3 s); a release before that targets the craft in the sights (FUN_2c1b_0aa6). So the hat, which
+  pressed button 2 and moved x at once, turned the nose ~10 degrees first ("moves to the side before it
+  rolls"; seen in the player's orientation, DS:98C4-98D4: the first vector, the nose, swung for ~18
+  frames, then held while the others turned). Now the hat holds button 2 alone for 350 ms (ROLL_WAIT),
+  then x; a shorter tap keeps button 2 held that long, so it doesn't retarget. Checked headless with
+  `+j2`, then `%100.0` 102 ticks later: the nose moves < 0.5 degree during the roll.
   `WC_STICK_LOG=1` prints what the host's stick gives the game (x, y, buttons, hat) at each change.
 
 ## Mouse (runtime/mouse.c, host_sdl.c)

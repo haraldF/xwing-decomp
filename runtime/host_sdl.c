@@ -307,7 +307,9 @@ static void gamepad(const SDL_Event *e)
  * thumb button (2) are the joystick's; other buttons press keys (pc_stick_key: 3 F9, 4 F10,
  * WC_STICK_KEYS), the hat up/down + and -, left/right rolls: X-Wing rolls with the stick's x while
  * button 2 is held (it has no roll keys; WC1's , and . hide the cockpit here), so the hat holds button 2
- * and the stick's x full left or right.
+ * and the stick's x full left or right. But button 2 only rolls once it has been held ~0.3 s (a shorter
+ * press targets the craft in the sights; until then the stick turns), so the hat holds button 2 alone
+ * for ROLL_WAIT first, and keeps holding it that long after a shorter tap.
  * The twist doesn't roll: twisting while steering rolled too much. WC_ROLL_AXIS=n rolls with axis n
  * (flight sticks order their axes X, Y, twist (Rz), throttle: 2). A wider dead zone keeps steering
  * from rolling; and the axis counts only once it has been centred, so a throttle there doesn't roll
@@ -315,6 +317,24 @@ static void gamepad(const SDL_Event *e)
 static int roll_axis = -2;    /* -2: not read yet */
 static bool roll_centred;
 static uint8_t hat;          /* the hat's last position */
+static SDL_Joystick *stick;  /* the flight stick last heard from */
+static uint64_t roll_from_ns; /* when the hat began to roll */
+static uint64_t button2_until_ns; /* button 2 stays held till then */
+static bool roll_sent;       /* the roll is on in what the game gets */
+#define ROLL_WAIT 350000000u  /* X-Wing: button 2 rolls after 4Eh of its timer (FUN_2ac1_0004, DS:BFD2) */
+
+static void stick_send(SDL_Joystick *j);
+
+/* From the event loop: the roll's waits end without an event. */
+static void stick_tick(void)
+{
+	if (!stick) return;
+	uint64_t now = SDL_GetTicksNS();
+	bool rolling = hat & (SDL_HAT_LEFT | SDL_HAT_RIGHT);
+	if ((rolling && !roll_sent && now >= roll_from_ns + ROLL_WAIT) || (!rolling && button2_until_ns && now >= button2_until_ns)) {
+		stick_send(stick);
+	}
+}
 
 static void joystick(const SDL_Event *e)
 {
@@ -342,6 +362,9 @@ static void joystick(const SDL_Event *e)
 		if (hat & SDL_HAT_UP) pc_key(0x0d | 0x80);
 		if (hat & SDL_HAT_DOWN) pc_key(0x0c | 0x80);
 		hat = 0;
+		stick = NULL;
+		button2_until_ns = 0;
+		roll_sent = false;
 		pc_joystick(0, 0, 0, 0);
 		return;
 	}
@@ -353,8 +376,20 @@ static void joystick(const SDL_Event *e)
 		uint8_t now = e->jhat.value;
 		if ((now ^ hat) & SDL_HAT_UP) pc_key(0x0d | (now & SDL_HAT_UP ? 0 : 0x80));
 		if ((now ^ hat) & SDL_HAT_DOWN) pc_key(0x0c | (now & SDL_HAT_DOWN ? 0 : 0x80));
+		uint8_t sides = SDL_HAT_LEFT | SDL_HAT_RIGHT;
+		if ((now & sides) && !(hat & sides)) { /* a roll begins: button 2 alone for a while */
+			roll_from_ns = SDL_GetTicksNS();
+			button2_until_ns = roll_from_ns + ROLL_WAIT;
+			roll_sent = false;
+		}
 		hat = now;
 	}
+	stick = j;
+	stick_send(j);
+}
+
+static void stick_send(SDL_Joystick *j)
+{
 	int roll = 0;
 	if (roll_axis >= 0 && roll_axis < SDL_GetNumJoystickAxes(j)) {
 		roll = dead_zone(SDL_GetJoystickAxis(j, roll_axis), 150);
@@ -363,9 +398,15 @@ static void joystick(const SDL_Event *e)
 	}
 	int x = dead_zone(SDL_GetJoystickAxis(j, 0), 100);
 	int buttons = (SDL_GetJoystickButton(j, 0) ? 1 : 0) | (SDL_GetJoystickButton(j, 1) ? 2 : 0);
-	if (hat & (SDL_HAT_LEFT | SDL_HAT_RIGHT)) { /* roll */
-		x = hat & SDL_HAT_LEFT ? -1000 : 1000;
+	uint64_t now = SDL_GetTicksNS();
+	if (hat & (SDL_HAT_LEFT | SDL_HAT_RIGHT)) { /* roll, once button 2 has been held long enough */
+		roll_sent = now >= roll_from_ns + ROLL_WAIT;
+		x = !roll_sent ? 0 : hat & SDL_HAT_LEFT ? -1000 : 1000;
 		buttons |= 2;
+	}
+	else if (button2_until_ns) {
+		if (now < button2_until_ns) buttons |= 2; /* a short tap: no targeting */
+		else button2_until_ns = 0;
 	}
 	int y = dead_zone(SDL_GetJoystickAxis(j, 1), 100);
 	static int log = -1, last[4] = { 0, 0, 0, 0 };
@@ -480,6 +521,7 @@ _Noreturn void host_run(void (*game)(void))
 			case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: SDL_SetWindowRelativeMouseMode(window, false); break;
 			}
 		}
+		stick_tick();
 		/* captured in full screen, and while the game steers by the mouse's movement (X-Wing's flight):
 		 * in a window the pointer would stop at the window's edge, and with it the steering */
 		int capture = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) || pc_mouse_wants_motion();
