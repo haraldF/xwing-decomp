@@ -245,10 +245,10 @@ static uint8_t key_named(const char *n)
 	return strlen(n) == 1 ? scancode_for(n[0]) : 0;
 }
 
-/* The keys a flight stick's buttons press, by the numbers printed on them (from 1): 3 Enter
- * (missile), 4 Tab (afterburner); WC_STICK_KEYS=11:tab,4:none changes them. Buttons 1 and 2 are
- * the joystick's own. */
-static uint8_t stick_keys[33] = { [3] = 0x1c, [4] = 0x0f };
+/* The keys a flight stick's buttons press, by the numbers printed on them (from 1): 3 F9, 4 F10
+ * (the user's choice); WC_STICK_KEYS=11:tab,4:none changes them. Buttons 1 and 2 are the joystick's
+ * own. */
+static uint8_t stick_keys[33] = { [3] = 0x43, [4] = 0x44 };
 
 static void parse_stick_keys(const char *s)
 {

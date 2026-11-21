@@ -28,7 +28,7 @@
  *   WC_JOYSTICK=0   no joystick (by default a centred one, moved by a game controller)
  *   WC_NET=...      two players over UDP (see net.c)
  *   WC_STICK_KEYS=b:key,...  keys a flight stick's buttons press (numbered as on the stick; default
- *                   3:enter,4:tab; "none" for none), e.g. 11:tab for the afterburner */
+ *                   3:f9,4:f10; "none" for none), e.g. 11:tab */
 #include <libgen.h>
 #include <limits.h>
 #ifndef __EMSCRIPTEN__
