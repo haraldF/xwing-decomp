@@ -12,6 +12,7 @@ uint64_t pc_now_ns(void);
 int pc_warping(void);
 int sound_open(unsigned rate);
 void sound_out(int16_t *frames, unsigned count, uint64_t t0);
+void sound_skipped(uint64_t behind_ms, uint64_t kept_ms);
 int mt32_active(void);
 int gm_active(void);
 
@@ -49,7 +50,10 @@ void opl_poll(uint64_t now)
 	if (!playing) return;
 	uint64_t due = (now - start_ns) * OPL_RATE / 1000000000u;
 	if (pc_warping()) frames_done = due; /* the quick start (pc.c): no sound to make yet, none to queue */
-	if (due > frames_done + OPL_RATE / 10) frames_done = due - OPL_RATE / 10; /* stalled: skip */
+	if (due > frames_done + OPL_RATE / 10) { /* stalled: skip */
+		sound_skipped((due - frames_done) * 1000 / OPL_RATE, 100);
+		frames_done = due - OPL_RATE / 10;
+	}
 	int16_t buf[2 * 512];
 	while (frames_done < due) {
 		uint32_t n = due - frames_done > 512 ? 512 : (uint32_t)(due - frames_done);

@@ -14,6 +14,7 @@ uint64_t pc_now_ns(void);
 int pc_warping(void);
 int sound_open(unsigned rate);
 void sound_out(int16_t *frames, unsigned count, uint64_t t0);
+void sound_skipped(uint64_t behind_ms, uint64_t kept_ms);
 
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 #include <AudioToolbox/AudioToolbox.h>
@@ -58,7 +59,10 @@ void gm_poll(uint64_t now)
 {
 	if (!unit) return;
 	uint64_t due = (now - start_ns) * RATE / 1000000000u;
-	if (due > frames_done + RATE / 10) frames_done = due - RATE / 10; /* stalled: skip */
+	if (due > frames_done + RATE / 10) { /* stalled: skip */
+		if (!pc_warping()) sound_skipped((due - frames_done) * 1000 / RATE, 100);
+		frames_done = due - RATE / 10;
+	}
 	int out = playing && !pc_warping();
 	float left[CHUNK], right[CHUNK];
 	int16_t buf[2 * CHUNK];

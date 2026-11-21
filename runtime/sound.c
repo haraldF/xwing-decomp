@@ -35,6 +35,25 @@ static void wav_close(void)
 	fclose(wav);
 }
 
+/* The device making the sound fell behind real time (the emulation stood still) and skipped what it
+ * missed but the last 0.1 s: that stretch of the Sound Blaster's samples is never heard either, so
+ * speech sounds hurried and chopped. Reported, the first few times and in total at exit. */
+static uint64_t skips, skipped_ms;
+
+static void skips_report(void)
+{
+	if (skips) fprintf(stderr, "wc: sound: %llu skips after stalls, %llu ms of sound skipped\n", (unsigned long long)skips,
+		(unsigned long long)skipped_ms);
+}
+
+void sound_skipped(uint64_t behind_ms, uint64_t kept_ms)
+{
+	if (!skips++) atexit(skips_report);
+	skipped_ms += behind_ms > kept_ms ? behind_ms - kept_ms : 0;
+	if (skips <= 5) fprintf(stderr, "wc: sound: %llu ms behind real time, skipped all but the last %llu ms\n",
+		(unsigned long long)behind_ms, (unsigned long long)kept_ms);
+}
+
 /* Returns 0 when the sound goes nowhere. */
 int sound_open(unsigned out_rate)
 {

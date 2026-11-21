@@ -19,6 +19,7 @@ void gm_midi(uint8_t b);
 int pc_warping(void);
 int sound_open(unsigned rate);
 void sound_out(int16_t *frames, unsigned count, uint64_t t0);
+void sound_skipped(uint64_t behind_ms, uint64_t kept_ms);
 
 /* the game was made for the first MT-32s; the CM-32L adds sound effects it may not use */
 static const char *const machines[] = {
@@ -45,7 +46,10 @@ void mt32_poll(uint64_t now)
 {
 	if (!synth) return;
 	uint64_t due = (now - start_ns) * rate / 1000000000u;
-	if (due > frames_done + rate / 10) frames_done = due - rate / 10; /* stalled: skip */
+	if (due > frames_done + rate / 10) { /* stalled: skip */
+		if (!pc_warping()) sound_skipped((due - frames_done) * 1000 / rate, 100);
+		frames_done = due - rate / 10;
+	}
 	int out = playing && !pc_warping();
 	int16_t buf[2 * 512];
 	while (frames_done < due) {
