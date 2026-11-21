@@ -71,6 +71,56 @@ public class WcRecomp extends GhidraScript {
 	private boolean inOverlay;
 	/** unique offset -> segment register the segment() producing it used (after override fixes) */
 	private final Map<Long, Long> segRegOf = new HashMap<>();
+	/** uniques computed by segment() (a segmented address) in the current instruction */
+	private final Set<Long> segmented = new HashSet<>();
+	/** (X-Wing) the segment register of the current instruction's memory operand when it uses 32-bit
+	 * addressing (67h prefix), else null: Ghidra models [EAX] and the like as flat addresses, without the
+	 * segment (FS/GS through a base register that is never set), and an indirect near jump through one
+	 * to the bare offset. Section 22's sprite code jumps through `jmp word ptr cs:[eax]`. */
+	private Long addr32Seg;
+	private int addr32Fixes;
+
+	private Long addr32Segment(Instruction ins) {
+		byte[] b;
+		try {
+			b = ins.getBytes();
+		}
+		catch (Exception e) {
+			return null;
+		}
+		boolean a32 = false;
+		for (byte x : b) {
+			int v = x & 0xff;
+			if (v == 0x67) {
+				a32 = true;
+			}
+			else if (v != 0x26 && v != 0x2e && v != 0x36 && v != 0x3e && v != 0x64 && v != 0x65 && v != 0x66 &&
+					v != 0xf0 && v != 0xf2 && v != 0xf3) {
+				break;
+			}
+		}
+		String t = ins.toString();
+		if (!a32 || !t.contains("[")) {
+			return null;
+		}
+		Matcher m = Pattern.compile("\\b([CDEFGS]S):\\[").matcher(t);
+		if (m.find()) {
+			return switch (m.group(1)) {
+				case "ES" -> ES; case "CS" -> CS; case "SS" -> SS; case "FS" -> 0x108L; case "GS" -> 0x10aL; default -> DS;
+			};
+		}
+		// SS when EBP or ESP is the base ([EBP + 8], [EBP + EAX*2]), not as a scaled index ([EBP*2 + 0xd3c8])
+		return Pattern.compile("\\[E[BS]P(?!\\*)").matcher(t).find() ? SS : DS;
+	}
+
+	/** A load or store address of a 32-bit addressing instruction, with its segment added. */
+	private String addr32(Varnode addr, String value) {
+		if (addr32Seg == null || (addr.isUnique() && segmented.contains(addr.getOffset()))) {
+			return value;
+		}
+		addr32Fixes++;
+		return "(rd(0x" + Long.toHexString(addr32Seg) + ", 2) * 16 + (" + value + ")) /* 32-bit address */";
+	}
 	/** unique offset -> address varnode it was loaded from, within the current instruction */
 	private final Map<Long, Varnode> loadAddrOf = new HashMap<>();
 	/** linear address of each relocated word -> its value (relocated for segment 1000) */
@@ -82,6 +132,7 @@ public class WcRecomp extends GhidraScript {
 	 * address (MSC's _setargv returns through it, the overlay manager's thunks find their section by it)
 	 * needs the real one. */
 	private long callNextFake = -1, callNextReal = -1;
+	private boolean callFar;
 	private int callNextFixes;
 
 	/** Instructions before which the runtime's wc_hook(address) runs (script argument 4: hex, commas). */
@@ -210,6 +261,9 @@ public class WcRecomp extends GhidraScript {
 			List<Long> pointed = farPointerTargets();
 			seeds.addAll(pointed);
 			println("WcRecomp: " + pointed.size() + " far pointers into this program's code segments");
+			List<Long> runs = unrolledRuns();
+			seeds.addAll(runs);
+			println("WcRecomp: " + runs.size() + " unrolled runs, " + runDisp.size() + " instructions in them");
 		}
 		if (sec != null) {
 			for (JsonElement e : sec.getAsJsonArray("thunks")) {
@@ -309,10 +363,10 @@ public class WcRecomp extends GhidraScript {
 				body.add(ins);
 			}
 			long entry = f.getEntryPoint().getOffset();
-			emitFunction(fname(entry), f.getName() + " @ " + f.getEntryPoint(), body, fileFor(entry, files), owner);
+			emitFunction(entry, fname(entry), f.getName() + " @ " + f.getEntryPoint(), body, fileFor(entry, files), owner);
 		}
 		for (Fragment fr : fragments) {
-			emitFunction(fname(fr.entry), "discovered entry point @ " + fr.body.get(0).getAddress(), fr.body,
+			emitFunction(fr.entry, fname(fr.entry), "discovered entry point @ " + fr.body.get(0).getAddress(), fr.body,
 				fileFor(fr.entry, files), owner);
 		}
 
@@ -339,6 +393,7 @@ public class WcRecomp extends GhidraScript {
 			"%d relocated constants, %d return offset fixes, %d unhandled p-code ops", functions.size(), fragments.size(), owner.size(),
 			files.size(), csFixes, nearWrapFixes, overrideFixes, bpFixes, farJumpFixes, iretFixes, pushReturns, xlatFixes, codeReads, relocConstants,
 			callNextFixes, unhandled));
+		println("WcRecomp: " + addr32Fixes + " 32-bit addresses given their segment");
 		TreeSet<Long> missing = new TreeSet<>(hooks);
 		missing.removeAll(hooked);
 		writeSummary(out.resolve("summary.json"), functions.size(), fragments.size(), owner.size(), missing);
@@ -392,6 +447,7 @@ public class WcRecomp extends GhidraScript {
 		println(String.format("WcRecomp: section %d: %d functions + %d fragments, %d instructions; %d CS fixes, " +
 			"%d near wrap fixes, %d segment override fixes, %d relocated constants, %d return offset fixes, %d unhandled p-code ops",
 			section, functions, fragments, owner.size(), csFixes, nearWrapFixes, overrideFixes, relocConstants, callNextFixes, unhandled));
+		println("WcRecomp: " + addr32Fixes + " 32-bit addresses given their segment");
 		writeSummary(out.resolve("summary_" + secName() + ".json"), functions, fragments, owner.size(), Set.of());
 	}
 
@@ -515,10 +571,10 @@ public class WcRecomp extends GhidraScript {
 			for (Instruction ins : currentProgram.getListing().getInstructions(f.getBody(), true)) {
 				body.add(ins);
 			}
-			emitFunction(fname(f.getEntryPoint().getOffset()), f.getName() + " @ " + f.getEntryPoint(), body, sb, owner);
+			emitFunction(f.getEntryPoint().getOffset(), fname(f.getEntryPoint().getOffset()), f.getName() + " @ " + f.getEntryPoint(), body, sb, owner);
 		}
 		for (Fragment fr : fragments) {
-			emitFunction(fname(fr.entry), "discovered entry point @ " + fr.body.get(0).getAddress(), fr.body, sb, owner);
+			emitFunction(fr.entry, fname(fr.entry), "discovered entry point @ " + fr.body.get(0).getAddress(), fr.body, sb, owner);
 		}
 		writeIfChanged(out.resolve("drv_" + name + ".c"), biased(sb.toString(), bias));
 
@@ -1181,8 +1237,106 @@ public class WcRecomp extends GhidraScript {
 
 	// ---- per function ----
 
-	private void emitFunction(String fn, String title, List<Instruction> body, StringBuilder sb,
+	/** The call's return offset: its runtime address (the image at the load segment) less CS. */
+	private String realReturnOffset() {
+		// a far call has set CS to the target's already (Ghidra's p-code: push CS, CS = target, push the offset):
+		// the caller's is the word on the stack
+		String cs = callFar ? "mrd(lin(rd(0x104, 2), rd(0x10, 2)), 2)" : "rd(0x102, 2)";
+		return "((0x" + Long.toHexString(callNextReal) + "ULL + (wc_reloc + 0x1000) * 16 - " + cs + " * 16) & 0xffff) /* real return offset */";
+	}
+
+	/** (X-Wing) instructions of unrolled runs (address -> position of their 16-bit displacement) */
+	private final Map<Long, Integer> runDisp = new HashMap<>();
+
+	/**
+	 * (X-Wing) Unrolled runs that the game modifies: section 22's sprite scaler has nine runs of 160-190
+	 * `mov [bx+disp16],al`; it sets each displacement at runtime, then writes a RET (C3h) at the instruction
+	 * where a call should end, calls the instruction where it should start (`call dx`, 7a39f3) and puts
+	 * the byte back. A run is at least 32 identical instructions of 3-6 bytes ending in a 16-bit
+	 * displacement or immediate; its start is an entry point (every instruction of a function is one).
+	 */
+	private List<Long> unrolledRuns() throws Exception {
+		PseudoDisassembler pdis = new PseudoDisassembler(currentProgram);
+		List<Long> starts = new ArrayList<>();
+		for (Segment s : segments) {
+			if (s.name.startsWith("stub") || !emitted(s.start)) {
+				continue;
+			}
+			int n = (int) (s.end - s.start);
+			byte[] b = new byte[n];
+			try {
+				currentProgram.getMemory().getBytes(linearToAddress(s.start), b);
+			}
+			catch (Exception e) {
+				continue;
+			}
+			for (int a = 0; a < n;) {
+				int found = 0, len = 0;
+				for (int l = 3; l <= 6 && found == 0; l++) {
+					int k = 1;
+					while (a + (k + 1) * l <= n && java.util.Arrays.equals(b, a, a + l, b, a + k * l, a + (k + 1) * l)) {
+						k++;
+					}
+					if (k >= 32) {
+						found = k;
+						len = l;
+					}
+				}
+				if (found == 0) {
+					a++;
+					continue;
+				}
+				Instruction pi;
+				try {
+					pi = pdis.disassemble(linearToAddress(s.start + a));
+				}
+				catch (Exception e) {
+					pi = null;
+				}
+				if (pi != null && pi.getLength() == len && !NOT_CODE.contains(pi.getMnemonicString()) &&
+						!pi.getMnemonicString().startsWith("F")) {
+					starts.add(s.start + a);
+					for (int k = 0; k < found; k++) {
+						runDisp.put(s.start + a + (long) k * len, len - 2);
+					}
+				}
+				a += found * len;
+			}
+		}
+		return starts;
+	}
+
+	/** An unrolled run's instruction: a RET if one was written over it, its displacement as it is in memory. */
+	private void patchRunInstruction(Instruction ins, StringBuilder code, int start, int pos) {
+		long rt = ins.getAddress().getOffset() - IMAGE_BASE;
+		String here = "0x" + Long.toHexString(rt) + "ULL + (wc_reloc + 0x1000) * 16";
+		int body = code.indexOf("\n", start) + 1;
+		String text = code.substring(body);
+		int v;
+		try {
+			byte[] b = ins.getBytes();
+			v = (b[pos] & 0xff) | (b[pos + 1] & 0xff) << 8;
+		}
+		catch (Exception e) {
+			return;
+		}
+		String constant = "0x" + Integer.toHexString(v) + "ULL";
+		if (!text.contains(constant)) {
+			println("WcRecomp: no constant " + constant + " in the unrolled run's " + ins + " at " + ins.getAddress());
+		}
+		text = text.replace(constant, "mrd(" + here + " + " + pos + ", 2)");
+		String ret = "\tif (mrd(" + here + ", 1) == 0xc3) { /* a RET written over it */ uint16_t ip = (uint16_t)mrd(lin(rd(0x104, 2), " +
+			"rd(0x10, 2)), 2); wr(0x10, 2, rd(0x10, 2) + 2); uint32_t pt = (uint32_t)lin(rd(0x102, 2), ip); " +
+			"if (!is_return(code_addr(pt))) run(pt); return; }\n";
+		code.replace(body, code.length(), ret + text);
+	}
+
+	/** The entry of the function being emitted (realSegment), -1 outside emitFunction. */
+	private long emitEntry = -1;
+
+	private void emitFunction(long entry, String fn, String title, List<Instruction> body, StringBuilder sb,
 			TreeMap<Long, String> owner) {
+		emitEntry = entry;
 		Set<Long> labels = new HashSet<>();
 		for (Instruction ins : body) {
 			labels.add(ins.getAddress().getOffset());
@@ -1194,8 +1348,14 @@ public class WcRecomp extends GhidraScript {
 		for (int i = 0; i < body.size(); i++) {
 			Instruction ins = body.get(i);
 			Instruction next = i + 1 < body.size() ? body.get(i + 1) : null;
+			int start = code.length();
 			emitInstruction(ins, next, labels, uniques, code);
+			Integer disp = runDisp.get(ins.getAddress().getOffset());
+			if (disp != null) {
+				patchRunInstruction(ins, code, start, disp);
+			}
 		}
+		emitEntry = -1;
 
 		sb.append("/* ").append(title).append(" */\n");
 		sb.append("void ").append(fn).append("(uint32_t at)\n{\n");
@@ -1234,6 +1394,8 @@ public class WcRecomp extends GhidraScript {
 		Long override = segmentOverride(ins);
 		loadAddrOf.clear();
 		segRegOf.clear();
+		segmented.clear();
+		addr32Seg = addr32Segment(ins);
 		Segment own = driverSeg >= 0 ? null : segmentOf(at);
 		inOverlay = own != null && own.overlay;
 		relocValues = new HashSet<>();
@@ -1244,11 +1406,14 @@ public class WcRecomp extends GhidraScript {
 		Map<Long, Varnode> segOfUnique = new HashMap<>(); // unique offset -> segment input of segment()
 		callNextFake = callNextReal = -1;
 		if (ins.getMnemonicString().startsWith("CALL") && driverSeg < 0) {
+			// (X-Wing) relative to the CS the code runs with, at runtime, as the CPU pushes it: the same code is
+			// entered with other segments than the one its address falls in (section 0's code at 1C3Ah:0031,
+			// in its segment 1C1Bh as listed, far-called from section 19), and a return offset relative to the
+			// listed segment returned elsewhere
 			long after = at + ins.getLength();
-			if ((after & 0xffff) != after - realCs * 16L) {
-				callNextFake = after & 0xffff;
-				callNextReal = after - realCs * 16L;
-			}
+			callNextFake = after & 0xffff;
+			callNextReal = after - IMAGE_BASE;
+			callFar = ins.getMnemonicString().equals("CALLF");
 		}
 		boolean ends = false;
 		if (ins.getMnemonicString().equals("XLAT")) {
@@ -1302,7 +1467,7 @@ public class WcRecomp extends GhidraScript {
 				trackLoad(out, in[0]);
 				if (callNextFake >= 0 && in[0].isConstant() && in[0].getSize() == 2 && in[0].getOffset() == callNextFake) {
 					callNextFixes++;
-					return set(out, "0x" + Long.toHexString(callNextReal) + "ULL /* real return offset */", uniques);
+					return set(out, realReturnOffset(), uniques);
 				}
 				if (out.isRegister() && out.getOffset() == CS && in[0].isUnique() && driverSeg >= 0) {
 					return "/* CS stays: position-independent code */";
@@ -1323,14 +1488,14 @@ public class WcRecomp extends GhidraScript {
 					codeReads++;
 					return set(out, "mrd_code(" + val(in[1], uniques) + ", " + os + ")", uniques);
 				}
-				return set(out, "mrd(" + val(in[1], uniques) + ", " + os + ")", uniques);
+				return set(out, "mrd(" + addr32(in[1], val(in[1], uniques)) + ", " + os + ")", uniques);
 			}
 			case PcodeOp.STORE:
 				if (callNextFake >= 0 && in[2].isConstant() && in[2].getSize() == 2 && in[2].getOffset() == callNextFake) {
 					callNextFixes++;
-					return "mwr(" + b + ", 2, 0x" + Long.toHexString(callNextReal) + "ULL); /* real return offset */";
+					return "mwr(" + b + ", 2, " + realReturnOffset() + ");";
 				}
-				return "mwr(" + b + ", " + in[2].getSize() + ", " + val(in[2], uniques) + ");";
+				return "mwr(" + addr32(in[1], b) + ", " + in[2].getSize() + ", " + val(in[2], uniques) + ");";
 			case PcodeOp.INT_ADD: return set(out, a + " + " + b, uniques);
 			case PcodeOp.INT_SUB: return set(out, a + " - " + b, uniques);
 			case PcodeOp.INT_MULT: return set(out, a + " * " + b, uniques);
@@ -1397,6 +1562,9 @@ public class WcRecomp extends GhidraScript {
 						if (out.isUnique() && segReg != null) {
 							segRegOf.put(out.getOffset(), segReg);
 						}
+						if (out.isUnique()) {
+							segmented.add(out.getOffset());
+						}
 						return set(out, "lin(" + segValue + ", " + val(in[2], uniques) + ")", uniques);
 					}
 					case "swi":
@@ -1437,6 +1605,9 @@ public class WcRecomp extends GhidraScript {
 					return "{ uint64_t fa = " + addr + "; uint64_t fseg = mrd(fa + 2, 2); wr(0x102, 2, fseg); " +
 						switchJump(ins, "lin(fseg, mrd(fa, 2))", labels) + " }";
 				}
+				if (addr32Seg != null && ins.getMnemonicString().equals("JMP")) {
+					return switchJump(ins, "lin(rd(0x102, 2), (" + a + ") & 0xffff)", labels);
+				}
 				return farCs(in[0], segOfUnique, uniques) + switchJump(ins, a, labels);
 			case PcodeOp.CALL: {
 				long t = nearTarget(ins, in[0].getAddress());
@@ -1448,6 +1619,10 @@ public class WcRecomp extends GhidraScript {
 			case PcodeOp.CALLIND:
 				if (in[0].isUnique() && swiOutputs.contains(in[0].getOffset())) {
 					return "/* interrupt handled by cpu_int */";
+				}
+				if (addr32Seg != null && ins.getMnemonicString().equals("CALL")) {
+					return "push_ret(0x" + Long.toHexString(at + ins.getLength()) + "); run((uint32_t)lin(rd(0x102, 2), (" + a +
+						") & 0xffff)); pop_ret();";
 				}
 				return farCs(in[0], segOfUnique, uniques) + "push_ret(0x" + Long.toHexString(at + ins.getLength()) +
 					"); run((uint32_t)" + a + "); pop_ret();";
@@ -1463,6 +1638,15 @@ public class WcRecomp extends GhidraScript {
 					// down by the frame and returns with "push dx; push cx; retf")
 					pushReturns++;
 					return "{ uint32_t pt = (uint32_t)" + a + "; if (!is_return(code_addr(pt))) run(pt); return; }";
+				}
+				if (in.length > 0) {
+					// (X-Wing) any return can go elsewhere than the current call's return: the overlay manager's
+					// path parser (17df:0303) pushes 0338h, jumps to a handler and its "ret" lands there; a plain
+					// C return went back to the far caller with 18h bytes left on the stack, so the manager popped
+					// a wrong DS and the flight section ran with it (a fatal error at launch). Ghidra's RET n and
+					// RETF n leave the bare offset as the target (RET and RETF a linear address): add CS
+					String t = ins.getNumOperands() > 0 ? "lin(rd(0x102, 2), (uint16_t)(" + a + "))" : a;
+					return "{ uint32_t pt = (uint32_t)" + t + "; if (!is_return(code_addr(pt))) run(pt); return; }";
 				}
 				return "return;";
 			default:
@@ -1751,14 +1935,27 @@ public class WcRecomp extends GhidraScript {
 	 */
 	private int realSegment(Instruction ins) {
 		long at = ins.getAddress().getOffset();
+		Segment seg = null;
 		if (ins.getAddress() instanceof SegmentedAddress sa) {
 			for (Segment s : segments) {
 				if (s.seg == sa.getSegment() && s.start <= at && at < s.end) {
-					return s.seg;
+					seg = s;
 				}
 			}
 		}
-		Segment seg = segmentOf(at);
+		if (seg == null) {
+			seg = segmentOf(at);
+		}
+		// (X-Wing) code runs with the CS it was entered with: a function that starts before the segment its
+		// address falls in is still its own segment's (section 0's 1514h runs a few bytes past 154D0h, where
+		// a module whose first function is further on starts; its far calls pushed return offsets relative
+		// to 154Dh and returned 390h bytes short)
+		if (seg != null && emitEntry >= 0 && emitEntry < seg.start) {
+			Segment e = segmentOf(emitEntry);
+			if (e != null && at - e.seg * 16L < 0x10000) {
+				return e.seg;
+			}
+		}
 		return seg != null ? seg.seg : (int) (at >> 4);
 	}
 

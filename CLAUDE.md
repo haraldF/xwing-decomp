@@ -109,10 +109,39 @@ saves. Everything under `out/` is generated and ignored.
   `_setargv` returns through the saved address and the overlay thunks find their section at [ret+5].
   WcRecomp now replaces that constant (COPY or STORE of inst_next & FFFFh in a CALL) with the real
   offset ("return offset fixes", ~370 in the resident code). wc-decomp has the same latent bug.
+  The offset is computed at runtime: the next instruction's runtime address less CS (for CALLF the word
+  just pushed: Ghidra's p-code sets the new CS before pushing the offset). Relative to a segment decided
+  statically it went wrong twice: section 0's segment 1514h runs a few bytes past 154D0h (154Dh is a real
+  segment, its module's first function lies further on), and code of section 0 is far-called from
+  section 19 as 1C3Ah:xxxx, a segment section 0's own relocations never name. realSegment() also takes
+  the segment of the function being emitted when the function starts before the instruction's segment.
+  The constant has a ULL suffix: sectionBiased() rewrites 5-digit hex numbers as code addresses.
+- Every RET/RETF checks the shadow stack (is_return) and runs what it really returns to otherwise:
+  the overlay manager's path parser (17df:0303) pushes 0338h, jumps to a handler whose `ret` lands
+  there; a plain C return went back to the far caller with 18h bytes left on the stack, the manager
+  popped a wrong DS, and the flight section, entered with DS = the manager's segment, ended in its fatal
+  error routine (107d2) at the launch into the Proving Ground. Ghidra leaves RET n / RETF n's target as
+  the bare offset (RET and RETF: a linear address), so those get CS added. About 14% slower headless.
 - Microsoft C's `__chkstk` (0387:02BE, called at function entry with the frame size in AX) pops its
   return address, moves SP down and returns with `push dx; push cx; retf`. The push+RETF rule (a jump,
   from Privateer's sound code) ran the rest of the caller nested inside it, then again: SP came out 20h
   off after sprintf. A push+RETF to the address the current call returns to (is_return) is a return.
+- 32-bit addressing in real mode (67h prefix, the flight sections' 386 code): Ghidra makes `[EAX]`,
+  `ES:[EDX+10h]`, `[EBX*2+2A6Eh]` flat addresses without the segment (FS/GS through a base register
+  that is never set), and `jmp word ptr cs:[eax]` a jump to the bare word. WcRecomp adds the segment
+  (the override prefix; SS for an EBP/ESP base, not a scaled EBP index; else DS) to every load/store
+  address of such an instruction that didn't come through segment(), and CS to indirect near jumps and
+  calls ("32-bit addresses given their segment"). Section 22's sprite code jumped into the resident
+  program's data (1802e) at the launch into the Proving Ground.
+- Self-modifying code in section 22's sprite scaler: nine unrolled runs of 160-190 `mov [bx+disp16],al`
+  (7a4cb2-7a64bd). The game sets every displacement at runtime (b0 ff, b1 ff, ... where the file has
+  10 27), writes a RET (C3h) over the instruction where a call should end, `call dx` into the one where
+  it should start (7a39ec-7a39f3) and puts the byte back. WcRecomp finds runs of at least 32 identical
+  instructions (`unrolledRuns`), seeds their starts (every instruction of a function is an entry case)
+  and emits each instruction with a check for a written RET and its displacement read from memory.
+  Seeding the instructions one by one would have copied the rest of the run into each fragment; discover
+  found them one round at a time. Its jump tables (`jmp word ptr cs:[eax]` after 7a1bed and 7a1cdf) are
+  patched at runtime too (798be8 `mov cs:[bx],dx`), but they are data, read from memory anyway.
 - Microsoft C's switch: `cmp ax,N; jbe +3; jmp default (or ja default); shl ax,1; xchg ax,bx;
   jmp cs:[bx+table]` (WcSwitches.caseCount follows the XCHG, WcRecomp.mscCaseCount reads the bytes).
   printf's state machine (0387:0E28, `jmp cs:[bx+0dc6]` indexed through XLAT tables) has no bound and
@@ -190,8 +219,15 @@ saves. Everything under `out/` is generated and ignored.
   Headless: `132000:+j1,132100:-j1,133000:%-100.-100,133500:+j1,133600:-j1,134500:%100.100,135000:+j1,
   135100:-j1,136000:%0.0,136500:+j1,136600:-j1` reaches the pilot registration (C-3PO) by 141000.
   `WC_JOYSTICK=0` (none) skips the calibration.
-- Not tried yet: the window (`npm run play`), the concourse and flight (BFLIGHT.OVL's sections 22-27),
-  sound output, GOG's own SB16/FM4 configuration.
+- Headless from the registration room (WC_MOUSE=1, after the calibration keys): NEMESIS `141000:@125.97`
+  + a click; the door on the left `143000:@15.60` + a click is the concourse; there `@20.60` the shuttle
+  to the Proving Ground (R2-D2's room; Enter only pages the screen), `@240.70` the Tour of Duty desk,
+  `@70.120` the tech room, `@210.110` the film room, `@290.170` back to registration. In the Proving
+  Ground room the door on the right `170000:@290.60` + a click launches: the X-wing cockpit at the first
+  gate by ~178000, no missing code to 215000. (Enter and the officer don't leave registration; a click
+  lasts 30 ticks in these scripts.)
+- Not tried yet: flying (throttle, stick), missions, the window (`npm run play`), sound output, GOG's own
+  SB16/FM4 configuration.
 
 ## Conventions
 

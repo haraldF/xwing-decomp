@@ -362,6 +362,7 @@ void run(uint32_t linear)
 			}
 		}
 		cpu_report(stderr);
+		wc_dump_memory("call into code loaded at runtime");
 		host_exit(5);
 	}
 	run_code(code_addr(linear));
