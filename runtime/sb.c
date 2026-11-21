@@ -51,12 +51,19 @@ static int dma_page_channel(uint64_t port)
 /* The second controller's registers (C0h-DEh, every other port) as the first's (00h-0Fh). */
 static int dma_high(uint64_t port) { return port >= 0xc0 && port <= 0xdf; }
 
-/* The physical address of byte i of channel c's transfer, from its current address. */
+/* The physical address of byte i of channel c's transfer, from its current address. Past the terminal
+ * count an auto-initializing channel goes on from its base address (a block may be longer than the
+ * buffer's rest). */
 static uint32_t dma_byte(int c, uint32_t i)
 {
-	if (c < 4) return (uint32_t)dma[c].page << 16 | (uint16_t)(dma[c].addr + i);
+	uint32_t unit = c < 4 ? i : i / 2, addr = dma[c].addr, left = (uint32_t)dma[c].count + 1;
+	if (unit >= left && (dma[c].mode & 0x10)) {
+		unit = (unit - left) % ((uint32_t)dma[c].base_count + 1);
+		addr = dma[c].base_addr;
+	}
+	if (c < 4) return (uint32_t)dma[c].page << 16 | (uint16_t)(addr + unit);
 	/* 16-bit channels count words within a 128 KB page */
-	return (uint32_t)(dma[c].page & 0xfe) << 16 | (uint32_t)(uint16_t)(dma[c].addr + i / 2) << 1 | (i & 1);
+	return (uint32_t)(dma[c].page & 0xfe) << 16 | (uint32_t)(uint16_t)(addr + unit) << 1 | (i & 1);
 }
 
 /* ---- mixer ---- */
@@ -162,20 +169,29 @@ static void start_block(uint64_t now, uint32_t samples)
 	start_ns = now;
 	playing = 1;
 	paused = 0;
-	if (wc_trace) fprintf(stderr, "wc: sb: %u %s%s frames at %u Hz from %05x (DMA %d)%s\n", frames, bits16 ? "16-bit" : "8-bit",
-		stereo ? " stereo" : "", rate, dma_byte(channel, 0), channel, auto_init ? ", auto-initialize" : "");
+	if (wc_trace) fprintf(stderr, "wc: sb: %u %s%s frames at %u Hz from %05x (DMA %d, %u left of %u)%s\n", frames,
+		bits16 ? "16-bit" : "8-bit", stereo ? " stereo" : "", rate, dma_byte(channel, 0), channel,
+		(unsigned)dma[channel].count + 1, (unsigned)dma[channel].base_count + 1, auto_init ? ", auto-initialize" : "");
 }
 
 /* The DMA channel's address and count after a block (the program may read them back). */
 static void dma_advance(int c, uint32_t bytes)
 {
-	uint32_t n = c < 4 ? bytes : bytes / 2;
-	dma[c].addr += (uint16_t)n;
-	dma[c].count -= (uint16_t)n;
+	uint32_t n = c < 4 ? bytes : bytes / 2, left = (uint32_t)dma[c].count + 1;
+	if (n < left) {
+		dma[c].addr += (uint16_t)n;
+		dma[c].count -= (uint16_t)n;
+		return;
+	}
 	if (c < 4) dma_status |= (uint8_t)(1 << c); /* terminal count */
-	if (dma[c].mode & 0x10) { /* auto-initialize */
-		dma[c].addr = dma[c].base_addr;
-		dma[c].count = dma[c].base_count;
+	if (dma[c].mode & 0x10) { /* auto-initialize: from the start again, as far as the block went */
+		uint32_t rest = (n - left) % ((uint32_t)dma[c].base_count + 1);
+		dma[c].addr = (uint16_t)(dma[c].base_addr + rest);
+		dma[c].count = (uint16_t)(dma[c].base_count - rest);
+	}
+	else {
+		dma[c].addr += (uint16_t)left;
+		dma[c].count = 0xffff;
 	}
 }
 

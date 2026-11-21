@@ -197,6 +197,14 @@ saves. Everything under `out/` is generated and ignored.
     opened). SB16.WDR sets time constant A5h and plays 8-bit
     stereo auto-initialize (C6h 20h, 512 samples): a time constant is the frame rate for these commands
     (as in DOSBox; 256 - 1000000/11025 is the mono formula), not the byte rate of an SB Pro.
+  - Its DMA buffer is 1024 bytes, two blocks of 256 stereo frames (L = R): the channel goes on to the
+    second half after the first and starts again only at its terminal count, like an 8237. sb.c reset
+    it after every block, so only the first half played and every other block the engine mixed was
+    lost: speech (Dodonna's briefing, 3.7 s files) ran in ~1.8 s, twice as fast and garbled, with FM
+    and GM alike (SBCLONE.WDR's single blocks were right). Found by comparing the DMA buffer in a
+    WC_DUMP with the talk file (TALK/<speaker>/*.Pnn, VOC, TC A5h): consecutive samples, so the
+    pace was the fault; then the segments of a recording of the SB alone (sound.c's frames zeroed
+    before sb_mix, temporarily) against the files.
   - SB16.WDR's interrupt handler (905cc) reads base + 82h (2A2h: nothing there; it means the mixer's
     register 82h) and calls the sound engine only when bit 0 is set. An empty ISA port reads FFh, so on
     real cards (and in DOSBox) it always does; the runtime read 0 from ports nothing claims, the engine
