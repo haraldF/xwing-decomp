@@ -3,7 +3,9 @@
 //                out/BWING.EXE, out/sections/Snn.EXE (the image with section nn and its ancestors in place)
 //                and their manifests in out/manifests/
 //   decompile    prepare, then import and analyze them all in a Ghidra project (out/ghidra)
-//   recomp       translate the analyzed programs to C (out/recomp/) and build out/bin/xwing
+//   recomp       translate the analyzed programs to C (out/recomp/) and build out/bin/xwing; with code
+//                addresses (hex, as in entries.txt) after it, only the programs holding them
+//                (discover does that after each round: a new entry changes only its own program)
 //   build        only (re)build out/bin/xwing from out/recomp/ and runtime/ (CMake, in out/build/)
 //   discover     run out/bin/xwing headless (each run for --seconds, default 60; WC_KEYS etc. from the
 //                environment); when it reaches code that wasn't recompiled, add that entry point to
@@ -18,7 +20,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSyn
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { findGhidra, runHeadless } from "./ghidra.ts";
-import { hex, lineage, parseXwing, sectionExe, VIRT_STRIDE, type XwingProgram } from "./xwing.ts";
+import { hex, lineage, parseXwing, sectionExe, VIRT_BASE, VIRT_STRIDE, type XwingProgram } from "./xwing.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const { positionals, values } = parseArgs({
@@ -243,30 +245,56 @@ async function generate(args: string[], summaries: string[], what: string): Prom
   }
 }
 
-async function doRecomp(): Promise<void> {
+/** A program the generator writes C for: the resident program, a section, or a driver. Entry points only
+ * change their own program's C (the others reach it through run_code/run, not by name), so discover
+ * regenerates just that one (~3 s) instead of all (~25 s). */
+type Target = { kind: "main" } | { kind: "section"; index: number } | { kind: "driver"; driver: Driver };
+
+/** The program a code address (as in entries.txt) is in. */
+function targetOf(addr: number): Target {
+  if (addr >= VIRT_BASE) return { kind: "section", index: Math.floor((addr - VIRT_BASE) / VIRT_STRIDE) };
+  const driver = readDrivers().find((d) => addr - d.seg * 16 >= 0 && addr - d.seg * 16 < 0x10000);
+  return driver ? { kind: "driver", driver } : { kind: "main" };
+}
+
+const targetName = (t: Target): string =>
+  t.kind === "main" ? game.exe : t.kind === "section" ? `section ${t.index}` : `driver ${t.driver.name}`;
+
+function generateTarget(t: Target): Promise<void> {
+  const recomp = ["-noanalysis", "-readOnly", "-scriptPath", scriptPath, "-postScript", "WcRecomp.java"];
+  switch (t.kind) {
+    case "main":
+      return generate([projectDir, projectName, "-process", game.exe, ...recomp, manifestsDir, recompDir, entriesFile, "sweep"],
+        [path.join(recompDir, "summary.json")], game.exe);
+    case "section": {
+      const name = sectionName(t.index);
+      return generate([projectDir, `${projectName}/sections`, "-process", `${name}.EXE`, ...recomp, manifestsDir, recompDir,
+        entriesFile, "sweep"], [path.join(recompDir, `summary_${name.toLowerCase()}.json`)], targetName(t));
+    }
+    case "driver":
+      return generate([projectDir, `${projectName}/loaded`, "-process", t.driver.file, ...recomp, "driver", recompDir,
+        t.driver.name, entriesFile, path.join(loadedDir, `${t.driver.name}.rel`)],
+        [path.join(recompDir, `summary_${t.driver.name}.json`)], targetName(t));
+  }
+}
+
+/** Generates C for the given programs (all of them without), then builds. */
+async function doRecomp(targets?: Target[]): Promise<void> {
   mkdirSync(recompDir, { recursive: true });
-  const m = JSON.parse(readFileSync(path.join(manifestsDir, "BWING.json"), "utf8")) as Manifest;
-  await generate([
-    projectDir, projectName,
-    "-process", game.exe, "-noanalysis", "-readOnly",
-    "-scriptPath", scriptPath,
-    "-postScript", "WcRecomp.java", manifestsDir, recompDir, entriesFile,
-  ], [path.join(recompDir, "summary.json")], game.exe);
-  // every section program in one run (the script finds each one's manifest by the program's name)
-  await generate([
-    projectDir, `${projectName}/sections`,
-    "-process", "-noanalysis", "-readOnly",
-    "-scriptPath", scriptPath,
-    "-postScript", "WcRecomp.java", manifestsDir, recompDir, entriesFile,
-  ], m.sections.map((s) => path.join(recompDir, `summary_${sectionName(s.index).toLowerCase()}.json`)), "the sections");
-  const drivers = readDrivers();
-  for (const d of drivers) {
+  if (targets) {
+    for (const t of targets) await generateTarget(t);
+  }
+  else {
+    const m = JSON.parse(readFileSync(path.join(manifestsDir, "BWING.json"), "utf8")) as Manifest;
+    await generateTarget({ kind: "main" });
+    // every section program in one run (the script finds each one's manifest by the program's name)
     await generate([
-      projectDir, `${projectName}/loaded`,
-      "-process", d.file, "-noanalysis", "-readOnly",
+      projectDir, `${projectName}/sections`,
+      "-process", "-noanalysis", "-readOnly",
       "-scriptPath", scriptPath,
-      "-postScript", "WcRecomp.java", "driver", recompDir, d.name, entriesFile, path.join(loadedDir, `${d.name}.rel`),
-    ], [path.join(recompDir, `summary_${d.name}.json`)], `driver ${d.name}`);
+      "-postScript", "WcRecomp.java", manifestsDir, recompDir, entriesFile, "sweep",
+    ], m.sections.map((s) => path.join(recompDir, `summary_${sectionName(s.index).toLowerCase()}.json`)), "the sections");
+    for (const d of readDrivers()) await generateTarget({ kind: "driver", driver: d });
   }
   await doBuild();
 }
@@ -305,9 +333,13 @@ async function main(): Promise<void> {
         "-overwrite", "-loader", "MzLoader", ...scripts]);
       break;
     }
-    case "recomp":
-      await doRecomp();
+    case "recomp": {
+      // recomp [address...]: only the programs holding those code addresses (as in entries.txt)
+      const addrs = positionals.slice(1).map((a) => parseInt(a, 16));
+      if (addrs.some((a) => Number.isNaN(a))) throw new Error("recomp takes code addresses in hex, like entries.txt's");
+      await doRecomp(addrs.length ? addrs.map(targetOf) : undefined);
       break;
+    }
     case "build":
       await doBuild();
       break;
@@ -372,7 +404,7 @@ async function discover(play: boolean): Promise<void> {
       appendFileSync(entriesFile, `${(seg * 16 + off).toString(16)}\n`);
       console.log(`round ${round}: new code loaded at runtime (${loaded[1]}:${loaded[2]}), recompiling it as ${d.name}`);
       await importDriver(d);
-      await doRecomp();
+      await doRecomp([{ kind: "driver", driver: d }]);
       continue;
     }
     const missing = /wc: missing code at ([0-9a-f]+)/.exec(res.stderr ?? "")?.[1];
@@ -390,11 +422,10 @@ async function discover(play: boolean): Promise<void> {
       console.log((res.stderr ?? "").split("\n").slice(-12).join("\n"));
       break;
     }
-    const at = parseInt(missing, 16);
-    const where = at >= 0x200000 ? ` (section ${Math.floor((at - 0x200000) / VIRT_STRIDE)})` : "";
-    console.log(`round ${round}: missing code at ${missing}${where}, adding it as an entry point`);
+    const target = targetOf(parseInt(missing, 16));
+    console.log(`round ${round}: missing code at ${missing} (${targetName(target)}), adding it as an entry point`);
     appendFileSync(entriesFile, `${missing}\n`);
-    await doRecomp();
+    await doRecomp([target]);
   }
 }
 

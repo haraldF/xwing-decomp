@@ -91,6 +91,16 @@ saves. Everything under `out/` is generated and ignored.
   the sections are really there, unlike wc-decomp's flattened overlays.
 - Missing code in a section is reported at its virtual address (`wc: missing code at 2xxxxx`); `discover`
   adds it to entries.txt and WcRecomp seeds it in that section's program.
+- An entry belongs to exactly one program (the resident code, a section by its virtual address, a driver
+  by its segment), so `discover`/`play` regenerate only that one (cli.ts `targetOf`, ~3 s) and rebuild;
+  `recomp 2104f8 ...` does the same by hand, plain `recomp` regenerates everything (~45 s). A worker pool
+  running all Ghidra programs at once saved only ~25%, the JVM start dominates.
+- Code found up front instead of in play (WcRecomp): every overlay thunk's target (the resident program);
+  far pointers whose relocated segment names one of the program's own code segments (`farPointerTargets`);
+  and wc-decomp's sweep over undecoded stretches, now for every program. Both seed only bytes that decode
+  as ordinary code up to a return or jump (`codeRun`): a far pointer into a zeroed buffer of section 0
+  once seeded runs of `00 00` (`add [bx+si],al`), 14 functions of 400000 lines, a 363 MB C file that
+  clang worked on for 10 hours.
 
 ## Generator fixes found here (they apply to wc-decomp too)
 
@@ -174,10 +184,12 @@ saves. Everything under `out/` is generated and ignored.
   `codeSegments`). With WC_TIME fixed the run now reaches the joystick calibration after the intro (~tick
   130000) without errors. Debug aids added: `WC_TRACE_AT=n` (instruction trace from the n-th instruction),
   BP in the trace, WC_DUMP on CPU failures, WC_WATCH also reports DOS reads over the address.
-- Joystick: with the emulated stick (always present) the game asks for a calibration after the intro
-  ("Center Joystick and Press Button", then top/left, bottom/right), and after bottom/right starts
-  over: X-Wing reads port 201h only a few times per measurement, unlike Wing Commander's counting
-  (joystick.c), so the readings are probably out of its range. `WC_JOYSTICK=0` (none) skips it.
+- Joystick: with the emulated stick (always present) the game asks for a calibration after the intro:
+  centre, top/left, bottom/right, then centre again (a 4th press: section 0, 21ca:0166; it isn't
+  starting over). It measures by counting reads like Wing Commander (10e5:0269), so joystick.c fits.
+  Headless: `132000:+j1,132100:-j1,133000:%-100.-100,133500:+j1,133600:-j1,134500:%100.100,135000:+j1,
+  135100:-j1,136000:%0.0,136500:+j1,136600:-j1` reaches the pilot registration (C-3PO) by 141000.
+  `WC_JOYSTICK=0` (none) skips the calibration.
 - Not tried yet: the window (`npm run play`), the concourse and flight (BFLIGHT.OVL's sections 22-27),
   sound output, GOG's own SB16/FM4 configuration.
 

@@ -197,6 +197,20 @@ public class WcRecomp extends GhidraScript {
 				seeds.add(stub + entry.getAsJsonObject().get("stubOffset").getAsInt());
 			}
 		}
+		// (X-Wing) the resident program: every overlay thunk, which callers reach through far pointers too
+		if (sec == null && manifest.has("sections")) {
+			for (JsonElement e : manifest.getAsJsonArray("sections")) {
+				for (JsonElement t : e.getAsJsonObject().getAsJsonArray("thunks")) {
+					JsonObject th = t.getAsJsonObject();
+					seeds.add((load + th.get("seg").getAsInt()) * 16L + th.get("off").getAsInt());
+				}
+			}
+		}
+		if (manifest.has("area")) {
+			List<Long> pointed = farPointerTargets();
+			seeds.addAll(pointed);
+			println("WcRecomp: " + pointed.size() + " far pointers into this program's code segments");
+		}
 		if (sec != null) {
 			for (JsonElement e : sec.getAsJsonArray("thunks")) {
 				JsonObject t = e.getAsJsonObject();
@@ -892,6 +906,86 @@ public class WcRecomp extends GhidraScript {
 		return targets;
 	}
 
+	/**
+	 * (X-Wing) Far pointers to code: a relocated segment word naming a segment of this program, and the word
+	 * before it as the offset (a far pointer in data, or a far call's operand), where an instruction starts or
+	 * none is decoded yet, and the bytes decode as ordinary code. The resident program's data holds such
+	 * pointers into the sections (callbacks, tables) that only show at runtime otherwise; naming one of the
+	 * section's own segments tells which of the sections at that address they mean.
+	 */
+	private List<Long> farPointerTargets() throws Exception {
+		Set<Long> segs = new HashSet<>();
+		for (Segment g : segments) {
+			if (emitted(g.start)) segs.add((long) g.seg);
+		}
+		PseudoDisassembler pdis = new PseudoDisassembler(currentProgram);
+		List<Long> targets = new ArrayList<>();
+		for (var e : relocs.entrySet()) {
+			long seg = e.getValue();
+			if (!segs.contains(seg)) {
+				continue;
+			}
+			Address offAt = linearToAddress(e.getKey() - 2);
+			if (!currentProgram.getMemory().contains(offAt)) {
+				continue;
+			}
+			long t = seg * 16 + (getShort(offAt) & 0xffff);
+			Address ta = linearToAddress(t);
+			if (!emitted(t) || !currentProgram.getMemory().contains(ta) || recompiled(ta)) {
+				continue;
+			}
+			Instruction at = getInstructionContaining(ta);
+			if (at != null && !at.getAddress().equals(ta)) {
+				continue; // inside an instruction
+			}
+			if (codeRun(pdis, t - IMAGE_BASE, Integer.MAX_VALUE) < 0) {
+				continue;
+			}
+			targets.add(t);
+		}
+		return targets;
+	}
+
+	/**
+	 * Whether the bytes from image offset p decode as ordinary code: at least 3 instructions (at most 200)
+	 * up to a return or jump, none of them data's (NOT_CODE, x87, control/debug registers, a zero word: zeros
+	 * decode as "add [bx+si],al", and a pointer into a zeroed area made 64 KB fragments of them), all before
+	 * limit. Returns the length decoded, or -1.
+	 */
+	private int codeRun(PseudoDisassembler pdis, long p, long limit) {
+		long x = p;
+		for (int count = 1; count <= 200 && x < limit; count++) {
+			Instruction pi;
+			try {
+				pi = pdis.disassemble(linearToAddress(IMAGE_BASE + x));
+			}
+			catch (Exception e) {
+				pi = null;
+			}
+			if (pi == null || x + pi.getLength() > limit) {
+				return -1;
+			}
+			String m = pi.getMnemonicString(), text = pi.toString();
+			if (NOT_CODE.contains(m) || m.startsWith("F") || text.matches(".*\\b[CD]R[0-7]\\b.*")) {
+				return -1;
+			}
+			try {
+				byte[] b = pi.getBytes();
+				if (b.length >= 2 && b[0] == 0 && b[1] == 0) {
+					return -1;
+				}
+			}
+			catch (Exception e) {
+				return -1;
+			}
+			x += pi.getLength();
+			if (m.equals("RET") || m.equals("RETF") || m.equals("IRET") || m.equals("JMP") || m.equals("JMPF")) {
+				return count >= 3 ? (int) (x - p) : -1;
+			}
+		}
+		return -1;
+	}
+
 	/** Mnemonics that ordinary code doesn't have: in a sweep, data decoded as code (see sweepTargets). */
 	private static final Set<String> NOT_CODE = Set.of("HLT", "INT3", "INTO", "ARPL", "BOUND", "LGDT", "SGDT", "LIDT",
 		"SIDT", "LLDT", "SLDT", "LTR", "STR", "LMSW", "SMSW", "CLTS", "INVD", "WBINVD", "RDMSR", "WRMSR", "CPUID", "RDTSC",
@@ -920,8 +1014,8 @@ public class WcRecomp extends GhidraScript {
 		PseudoDisassembler pdis = new PseudoDisassembler(currentProgram);
 		List<Long> targets = new ArrayList<>();
 		for (Segment s : segments) {
-			if (s.name.startsWith("stub")) {
-				continue;
+			if (s.name.startsWith("stub") || !emitted(s.start)) {
+				continue; // (X-Wing) another program's: the resident code or an ancestor section in a section's
 			}
 			int p = (int) (s.start - IMAGE_BASE), end = (int) (s.end - IMAGE_BASE);
 			while (p < end) {
@@ -930,30 +1024,7 @@ public class WcRecomp extends GhidraScript {
 					break;
 				}
 				int q = Math.min(covered.nextSetBit(p) < 0 ? end : covered.nextSetBit(p), end);
-				int x = p, count = 0;
-				boolean ok = false;
-				while (q - p >= 4 && x < q) {
-					Instruction pi;
-					try {
-						pi = pdis.disassemble(linearToAddress(IMAGE_BASE + x));
-					}
-					catch (Exception e) {
-						pi = null;
-					}
-					if (pi == null || x + pi.getLength() > q) {
-						break;
-					}
-					String m = pi.getMnemonicString(), text = pi.toString();
-					if (NOT_CODE.contains(m) || m.startsWith("F") || text.matches(".*\\b[CD]R[0-7]\\b.*")) {
-						break;
-					}
-					count++;
-					x += pi.getLength();
-					if (m.equals("RET") || m.equals("RETF") || m.equals("IRET") || m.equals("JMP") || m.equals("JMPF")) {
-						ok = count >= 3;
-						break;
-					}
-				}
+				boolean ok = q - p >= 4 && codeRun(pdis, p, q) >= 0;
 				if (ok) {
 					targets.add(IMAGE_BASE + p);
 				}
