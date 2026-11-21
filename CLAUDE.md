@@ -256,6 +256,12 @@ saves. Everything under `out/` is generated and ignored.
   keys, and WC1's `,`/`.`, which the hat's left/right pressed, hide the cockpit here (`.` held: cockpit
   gone). The hat's left/right now holds button 2 and the stick's x at full left/right (host_sdl.c).
   Checked headless: `+j2` then `%100.0` rolls, `%100.0` alone turns.
+- The flight's stick (section 22): FUN_1bf1_04dc reads it each frame through 10e5:014c (axes, then the
+  buttons from port 201h) into DS:703C/703E (x, y, -7Fh..7Fh) and 7040 (buttons); FUN_1bf1_000e makes
+  C642 = x * 78h, C64A = y * 32h, C710 = buttons (| the mouse's). FUN_2ac1_058e rolls when C710 & 0Eh
+  is 2 (button 2 alone): FUN_2c1b_0c0c then skips the yaw. The rate BFCC moves towards C642 in steps
+  and is reset to 0 whenever the mode changes, so x and button 2 arriving in one frame never yaw.
+  `WC_STICK_LOG=1` prints what the host's stick gives the game (x, y, buttons, hat) at each change.
 
 ## Mouse (runtime/mouse.c, host_sdl.c)
 

@@ -367,7 +367,14 @@ static void joystick(const SDL_Event *e)
 		x = hat & SDL_HAT_LEFT ? -1000 : 1000;
 		buttons |= 2;
 	}
-	pc_joystick(x, dead_zone(SDL_GetJoystickAxis(j, 1), 100), roll, buttons);
+	int y = dead_zone(SDL_GetJoystickAxis(j, 1), 100);
+	static int log = -1, last[4] = { 0, 0, 0, 0 };
+	if (log < 0) log = getenv("WC_STICK_LOG") != NULL;
+	if (log && (x != last[0] || y != last[1] || buttons != last[2] || hat != last[3])) { /* what the game gets */
+		fprintf(stderr, "wc: stick %8.3f s: x %5d y %5d buttons %d hat %x\n", SDL_GetTicksNS() / 1e9, x, y, buttons, hat);
+		last[0] = x, last[1] = y, last[2] = buttons, last[3] = hat;
+	}
+	pc_joystick(x, y, roll, buttons);
 }
 
 /* ---- sound: the emulation's samples into an SDL audio stream (it converts the rate) ---- */
