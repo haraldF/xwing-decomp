@@ -269,6 +269,11 @@ saves. Everything under `out/` is generated and ignored.
   frames, then held while the others turned). Now the hat holds button 2 alone for 350 ms (ROLL_WAIT),
   then x; a shorter tap keeps button 2 held that long, so it doesn't retarget. Checked headless with
   `+j2`, then `%100.0` 102 ticks later: the nose moves < 0.5 degree during the roll.
+- Stick buttons 3-6 press F9, F10, Shift+F9, Shift+F10 (the user's choice; pc.c `stick_keys`,
+  `pc_stick_button` presses the left Shift around a key marked SHIFTED; WC_STICK_KEYS takes `shift+f9`).
+  X-Wing reads the BIOS buffer, where the BIOS stored Shift+F9 as plain F9: Shift/Ctrl/Alt+F1-F10 now get
+  their own codes (54h-5Dh, 5Eh-67h, 68h-71h) as on a PC. Checked headless (WC_KEYS `+shift`): F9
+  "lasers recharging at increased rate", Shift+F10 "transferring partial power from lasers to shields".
   `WC_STICK_LOG=1` prints what the host's stick gives the game (x, y, buttons, hat) at each change.
 
 ## Mouse (runtime/mouse.c, host_sdl.c)

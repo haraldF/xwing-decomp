@@ -34,6 +34,7 @@ int pc_mouse_wants_motion(void);
  * the roll rate in flight; buttons: 1 and 2 the joystick's buttons. */
 void pc_joystick(int x, int y, int roll, int buttons);
 uint8_t pc_stick_key(unsigned button); /* the key a flight stick's button (from 0) presses, 0: none */
+void pc_stick_button(unsigned button, int down); /* presses or releases it (with Shift if it has one) */
 /* Provided by the host: the program ends with this code (DOS exit, or an error), on the emulation's
  * thread. */
 _Noreturn void host_exit(int code);

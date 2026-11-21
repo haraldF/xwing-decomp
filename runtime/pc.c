@@ -219,7 +219,7 @@ static const struct { const char *name; char ch; uint8_t code; } keys[] = {
 	{ "backspace", 127, 0x0e }, { "up", 0, 0x48 }, { "down", 0, 0x50 }, { "left", 0, 0x4b },
 	{ "right", 0, 0x4d }, { "f1", 0, 0x3b }, { "f2", 0, 0x3c }, { "f3", 0, 0x3d }, { "f4", 0, 0x3e },
 	{ "f5", 0, 0x3f }, { "f6", 0, 0x40 }, { "f7", 0, 0x41 }, { "f8", 0, 0x42 }, { "f9", 0, 0x43 }, { "f10", 0, 0x44 },
-	{ "alt", 0, 0x38 }, { "ctrl", 0, 0x1d },
+	{ "alt", 0, 0x38 }, { "ctrl", 0, 0x1d }, { "shift", 0, 0x2a },
 };
 static const char row_chars[] = "1234567890-=\0\0qwertyuiop[]\0\0asdfghjkl;'`\0\\zxcvbnm,./";
 
@@ -245,10 +245,11 @@ static uint8_t key_named(const char *n)
 	return strlen(n) == 1 ? scancode_for(n[0]) : 0;
 }
 
-/* The keys a flight stick's buttons press, by the numbers printed on them (from 1): 3 F9, 4 F10
- * (the user's choice); WC_STICK_KEYS=11:tab,4:none changes them. Buttons 1 and 2 are the joystick's
- * own. */
-static uint8_t stick_keys[33] = { [3] = 0x43, [4] = 0x44 };
+/* The keys a flight stick's buttons press, by the numbers printed on them (from 1): 3 F9, 4 F10,
+ * 5 Shift+F9, 6 Shift+F10 (the user's choice); WC_STICK_KEYS=11:tab,4:none,7:shift+f1 changes them.
+ * Buttons 1 and 2 are the joystick's own. A key with SHIFTED is pressed with the left Shift. */
+enum { SHIFTED = 0x100 };
+static uint16_t stick_keys[33] = { [3] = 0x43, [4] = 0x44, [5] = SHIFTED | 0x43, [6] = SHIFTED | 0x44 };
 
 static void parse_stick_keys(const char *s)
 {
@@ -259,7 +260,9 @@ static void parse_stick_keys(const char *s)
 			fprintf(stderr, "wc: bad WC_STICK_KEYS at \"%s\" (button:key,...)\n", s);
 			exit(1);
 		}
-		uint8_t code = strcmp(name, "none") ? key_named(name) : 0;
+		int shift = !strncmp(name, "shift+", 6);
+		uint16_t code = strcmp(name, "none") ? key_named(name + (shift ? 6 : 0)) : 0;
+		if (code && shift) code |= SHIFTED;
 		if (!code && strcmp(name, "none")) {
 			fprintf(stderr, "wc: unknown key \"%s\" in WC_STICK_KEYS\n", name);
 			exit(1);
@@ -269,10 +272,25 @@ static void parse_stick_keys(const char *s)
 	}
 }
 
-/* The key button (from 0, as hosts count them) presses, 0 for none. */
+/* The key button (from 0, as hosts count them) presses, 0 for none (without its Shift). */
 uint8_t pc_stick_key(unsigned button)
 {
-	return button + 1 < sizeof stick_keys ? stick_keys[button + 1] : 0;
+	return button + 1 < sizeof stick_keys / sizeof *stick_keys ? (uint8_t)stick_keys[button + 1] : 0;
+}
+
+/* A flight stick's button (from 0) pressed or released: its key, with Shift around it if it has one. */
+void pc_stick_button(unsigned button, int down)
+{
+	uint16_t k = button + 1 < sizeof stick_keys / sizeof *stick_keys ? stick_keys[button + 1] : 0;
+	if (!k) return;
+	if (down) {
+		if (k & SHIFTED) pc_key(0x2a);
+		pc_key((uint8_t)k);
+	}
+	else {
+		pc_key((uint8_t)k | 0x80);
+		if (k & SHIFTED) pc_key(0xaa);
+	}
 }
 
 /* A key from this PC: with a friend, it waits until it is due on both PCs. */
@@ -1586,6 +1604,9 @@ static void bios_keyboard(uint8_t scan)
 	if (code < sizeof key_lower - 1 && !(flags & 0x08)) {
 		ch = (uint8_t)((flags & 0x03) ? key_upper[code] : key_lower[code]);
 		if ((flags & 0x04) && ch >= 'a' && ch <= 'z') ch &= 0x1f;
+	}
+	if (code >= 0x3b && code <= 0x44) { /* F1-F10 with Alt, Ctrl or Shift have codes of their own */
+		code = (uint8_t)(code + ((flags & 0x08) ? 0x2d : (flags & 0x04) ? 0x23 : (flags & 0x03) ? 0x19 : 0));
 	}
 	uint16_t tail = (uint16_t)mrd(KBUF_TAIL, 2), next = tail + 2 == KBUF_END ? KBUF_START : tail + 2;
 	if (next != mrd(KBUF_HEAD, 2)) {

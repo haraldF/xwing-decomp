@@ -304,7 +304,7 @@ static void gamepad(const SDL_Event *e)
 }
 
 /* A joystick that isn't a gamepad (a flight stick): X and Y steer, the trigger (button 1) and the
- * thumb button (2) are the joystick's; other buttons press keys (pc_stick_key: 3 F9, 4 F10,
+ * thumb button (2) are the joystick's; other buttons press keys (pc_stick_key: 3 F9, 4 F10, 5/6 Shift+F9/F10,
  * WC_STICK_KEYS), the hat up/down + and -, left/right rolls: X-Wing rolls with the stick's x while
  * button 2 is held (it has no roll keys; WC1's , and . hide the cockpit here), so the hat holds button 2
  * and the stick's x full left or right. But button 2 only rolls once it has been held ~0.3 s (a shorter
@@ -369,8 +369,7 @@ static void joystick(const SDL_Event *e)
 		return;
 	}
 	if (e->type == SDL_EVENT_JOYSTICK_BUTTON_DOWN || e->type == SDL_EVENT_JOYSTICK_BUTTON_UP) {
-		uint8_t key = pc_stick_key(e->jbutton.button);
-		if (key) pc_key(key | (e->jbutton.down ? 0 : 0x80));
+		pc_stick_button(e->jbutton.button, e->jbutton.down);
 	}
 	if (e->type == SDL_EVENT_JOYSTICK_HAT_MOTION && e->jhat.hat == 0) {
 		uint8_t now = e->jhat.value;
