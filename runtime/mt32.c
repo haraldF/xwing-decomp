@@ -15,6 +15,7 @@
 #include "wc_rt.h"
 
 uint64_t pc_now_ns(void);
+void gm_midi(uint8_t b);
 int pc_warping(void);
 int sound_open(unsigned rate);
 void sound_out(int16_t *frames, unsigned count, uint64_t t0);
@@ -73,7 +74,10 @@ void mt32_out(uint64_t port, uint64_t value)
 {
 	uint8_t v = (uint8_t)value;
 	if (port == 0x330) {
-		if (!synth) return;
+		if (!synth) { /* General MIDI (gm.c), if it is on */
+			gm_midi(v);
+			return;
+		}
 		mt32_poll(pc_now_ns()); /* the sound up to this moment, before the message */
 		mt32emu_parse_stream(synth, &v, 1);
 		return;

@@ -13,6 +13,7 @@ int pc_warping(void);
 int sound_open(unsigned rate);
 void sound_out(int16_t *frames, unsigned count, uint64_t t0);
 int mt32_active(void);
+int gm_active(void);
 
 #define OPL_RATE 49716u /* the chip's own sample rate (14.31818 MHz / 288) */
 
@@ -98,6 +99,6 @@ void opl_out(uint64_t port, uint64_t value)
 void opl_init(void)
 {
 	OPL3_Reset(&chip, OPL_RATE);
-	playing = !mt32_active() && sound_open(OPL_RATE); /* the MT-32 has the sound otherwise */
+	playing = !mt32_active() && !gm_active() && sound_open(OPL_RATE); /* the MT-32 or General MIDI has it otherwise */
 	start_ns = pc_now_ns();
 }

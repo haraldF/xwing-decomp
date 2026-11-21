@@ -195,7 +195,13 @@ saves. Everything under `out/` is generated and ignored.
   - opl.c has OPL3's second register bank at 38Ah/38Bh (FM4.MDR's four-operator voices, in stereo), and
     the SB16's FM ports 2x0h-2x3h/2x8h-2x9h go there too.
   - WC_MT32=ROM folder: dos.c serves SETMUSE.INI with ROLAND.MDR as the music driver (`setmuse_ini`,
-    the file stays as it is); munt plays it behind the MPU-401 at 330h.
+    the file stays as it is); munt plays it behind the MPU-401 at 330h. GOG's record for ROLAND.MDR has
+    no port (FFFFh): the driver then polled ports FFFFh/0000h for the MPU with interrupts off forever,
+    so the served copy sets 330h.
+  - WC_GM=1 (or WC_GM=a .sf2/.dls file): General MIDI (GMIDI.MDR, db000) through Apple's DLS synthesizer
+    (runtime/gm.c, AudioToolbox, its built-in Roland GS sound set; macOS builds only), rendered offline on
+    the emulation thread like munt, at 0.6 of its level (it plays X-Wing's music near full scale). The
+    MPU-401's data go there when the MT-32 isn't on.
 - A driver "da000" captured during play was all zeros (a call into zeroed memory): the runtime then took
   any zeroed memory for it, and a discover round decoded 31000 `add [bx+si],al`. discover now refuses
   captures that are zeros at the start or at the called offset.
@@ -259,9 +265,9 @@ saves. Everything under `out/` is generated and ignored.
   gate by ~178000, no missing code to 215000. (Enter and the officer don't leave registration; a click
   lasts 30 ticks in these scripts.) `180000:+backspace,180030:-backspace` is full throttle (speed 100),
   `186000:%30.0,190000:%0.0` turns with the stick: flown to 220000 without missing code.
-- Sound: GOG's configuration (FM4.MDR OPL3 music, SB16.WDR digital) and WC_MT32 (ROLAND.MDR) both run the
-  route to the cockpit headless without missing code (see "Sound").
-- Not tried yet: flying the course through, missions, General MIDI (GMIDI.MDR: no synthesizer here).
+- Sound: GOG's configuration (FM4.MDR OPL3 music, SB16.WDR digital), WC_MT32 (ROLAND.MDR) and WC_GM
+  (GMIDI.MDR) all run the route to the cockpit headless without missing code (see "Sound").
+- Not tried yet: flying the course through, missions.
 
 ## Conventions
 

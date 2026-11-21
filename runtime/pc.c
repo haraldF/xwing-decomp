@@ -27,6 +27,8 @@ uint64_t mt32_in(uint64_t port);
 void mt32_out(uint64_t port, uint64_t value);
 void mt32_poll(uint64_t now);
 void mt32_init(void);
+void gm_poll(uint64_t now);
+void gm_init(void);
 int sb_port(uint64_t port);
 uint64_t sb_in(uint64_t port);
 void sb_out(uint64_t port, uint64_t value);
@@ -511,6 +513,7 @@ static void poll_devices(void)
 		vga_poll(now);
 		opl_poll(now);
 		mt32_poll(now);
+		gm_poll(now);
 		sb_poll(now); /* after the sound up to now: a block's end raises its interrupt */
 	}
 }
@@ -1765,6 +1768,7 @@ void pc_init(int tty)
 	pit_set(65536);
 	vga_init();
 	mt32_init(); /* before the AdLib: one of them has the sound */
+	gm_init();
 	opl_init();
 	sb_init();
 	ems_init();

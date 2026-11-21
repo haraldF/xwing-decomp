@@ -18,6 +18,7 @@
 uint64_t pc_now_ns(void);
 void opl_poll(uint64_t now);
 void mt32_poll(uint64_t now);
+void gm_poll(uint64_t now);
 uint64_t opl_in(uint64_t port);
 void opl_out(uint64_t port, uint64_t value);
 extern int wc_irq_pending;
@@ -139,6 +140,7 @@ static void flush(uint64_t now)
 {
 	opl_poll(now);
 	mt32_poll(now);
+	gm_poll(now);
 }
 
 static uint64_t block_end_ns(void)

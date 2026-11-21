@@ -218,8 +218,10 @@ static int sound_cfg(const char *dos, const char *path, int flags)
 }
 
 /* X-Wing's SETMUSE.INI begins with the music driver's file name (14 bytes): with WC_MT32 the game reads
- * ROLAND.MDR there and the MT-32 at 330h in its record, the wave driver and the rest as they are. The file stays as it is. Returns an unlinked copy to read, or -1 for the file itself. */
+ * ROLAND.MDR there, with WC_GM GMIDI.MDR, and 330h in its record, the wave driver and the rest as they
+ * are. The file stays as it is. Returns an unlinked copy to read, or -1 for the file itself. */
 int mt32_active(void);
+int gm_active(void);
 void sb_configure(int irq, int dma, int hdma);
 
 static int setmuse_ini(const char *dos, const char *path, int flags)
@@ -247,13 +249,14 @@ static int setmuse_ini(const char *dos, const char *path, int flags)
 			break;
 		}
 	}
-	if (!mt32_active()) return -1; /* WC_MT32 named a folder with the ROMs */
+	const char *music = mt32_active() ? "ROLAND.MDR" : gm_active() ? "GMIDI.MDR" : NULL; /* WC_MT32, WC_GM */
+	if (!music) return -1;
 	memset(data, 0, 14);
-	memcpy(data, "ROLAND.MDR", 10);
+	memcpy(data, music, strlen(music));
 	/* its record: the name (14 bytes), then port, IRQ, DMA... words, FFFFh where SETMUSE didn't set them
 	 * (GOG's): the driver then talked to ports FFFFh/0000h and waited for them with interrupts off */
 	for (size_t i = 28; i + 16 <= n; i++) {
-		if (!memcmp(data + i, "ROLAND.MDR", 11)) {
+		if (!memcmp(data + i, music, strlen(music) + 1)) {
 			if ((uint8_t)data[i + 14] == 0xff && (uint8_t)data[i + 15] == 0xff) {
 				data[i + 14] = 0x30;
 				data[i + 15] = 0x03;

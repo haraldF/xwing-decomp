@@ -108,7 +108,7 @@ static uint64_t fnv(uint64_t h, const void *data, size_t n)
 static uint64_t setup_hash(void)
 {
 	extern const char *wc_game_dir;
-	static const char *const env[] = { "WC_CYCLES", "WC_FPS", "WC_SB", "WC_EMS", "WC_MT32", "WC_JOYSTICK", "WC_LOAD_SEG" };
+	static const char *const env[] = { "WC_CYCLES", "WC_FPS", "WC_SB", "WC_EMS", "WC_MT32", "WC_GM", "WC_JOYSTICK", "WC_LOAD_SEG" };
 	const char *files[] = { wc_program.exe, "WINGCMDR.CFG", "GAMEDAT/SAVEGAME.WLD" };
 	uint64_t h = 0xcbf29ce484222325u;
 	for (size_t i = 0; i < sizeof files / sizeof *files; i++) {

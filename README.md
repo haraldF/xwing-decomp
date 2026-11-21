@@ -73,6 +73,10 @@ addresses in an area of the program's memory, several sections sharing an addres
 4. The iMUSE sound engine and drivers (`IMUSE.ENG`, `*.MDR`, `*.WDR`) are loaded by the game at runtime
    (DOS "load overlay"); `discover` captures them from memory and recompiles them like wc-decomp's drivers.
 
+Music: GOG's setup is FM (OPL3) music and Sound Blaster 16 effects. `WC_MT32=folder` (Roland MT-32 ROM
+images, played by munt) or `WC_GM=1` (General MIDI through the Mac's built-in synthesizer; `WC_GM=file.sf2`
+for a SoundFont of your own) switch the music to those; SETMUSE.INI stays as it is.
+
 `out/bin/xwing` takes wc-decomp's environment variables: `WC_HEADLESS=1`, `WC_KEYS=tick:key,...`,
 `WC_TRACE=1` (DOS calls), `WC_SCREENSHOT=file` (`tools/screenshot.py file out.png`), `WC_CYCLES`, ...
 
