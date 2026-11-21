@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "wc_rt.h"
 
@@ -57,7 +58,13 @@ void gm_poll(uint64_t now)
 		AudioTimeStamp ts = { 0 };
 		ts.mSampleTime = sample_time;
 		ts.mFlags = kAudioTimeStampSampleTimeValid;
-		if (AudioUnitRender(unit, &flags, &ts, 0, n, &bl.list) != noErr) {
+		struct timespec r0, r1;
+		clock_gettime(CLOCK_MONOTONIC, &r0);
+		OSStatus rs = AudioUnitRender(unit, &flags, &ts, 0, n, &bl.list);
+		clock_gettime(CLOCK_MONOTONIC, &r1);
+		uint64_t took = (uint64_t)(r1.tv_sec - r0.tv_sec) * 1000000000u + (uint64_t)r1.tv_nsec - (uint64_t)r0.tv_nsec;
+		if (took > 5000000 && wc_trace) fprintf(stderr, "wc: General MIDI: rendering %u frames took %.1f ms\n", (unsigned)n, took / 1e6);
+		if (rs != noErr) {
 			memset(left, 0, sizeof left);
 			memset(right, 0, sizeof right);
 		}
