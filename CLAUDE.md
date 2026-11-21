@@ -309,6 +309,12 @@ saves. Everything under `out/` is generated and ignored.
   Exit to DOS at 230,185 ends the program with DOS 4Ch, errorlevel 3); alt-E ejects: "The Mission was a
   Failure!" debriefing, its door (270,100) back to the briefing. No missing code left on these paths.
   Alt-Q does nothing.
+- Historical combat: in the concourse `146000:@160.50` + a click ("Arriving at the hidden Rebel Combat
+  Training Facilities"), the room by ~175000 (category arrows at 110/212,161, mission at 110/212,185;
+  left door 15,120 back to the concourse). Its right door (305,120) is the briefing (Dodonna), then as in
+  the Tour of Duty: right door, pilot assignment, hangar 290,100, cockpit by ~203000. Scripted: the
+  categories Bonus, then four more (X-, Y-, A-, B-wing missions), bonus missions 1, 4 and 6, a minute of
+  combat flight each, eject, debriefing, its door back to the room: no missing code left.
 - Generator: a seed counted as "recompiled" when Ghidra had an instruction there in any function, even
   an ancestor section's that runs on into this section's code and isn't emitted here: section 5's
   34171e (an epilogue its own function never reached) was dropped every round. Only emitted functions count.
