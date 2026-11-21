@@ -35,6 +35,20 @@ static uint8_t sysex[4096];
 static unsigned sysex_len;
 static int in_sysex;
 
+static uint64_t mono_ns(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+/* WC_TRACE: a call into the synthesizer that took long (the emulation stands still meanwhile) */
+static void slow(const char *what, uint64_t t0)
+{
+	uint64_t took = mono_ns() - t0;
+	if (took > 5000000 && wc_trace) fprintf(stderr, "wc: General MIDI: %s took %.1f ms\n", what, took / 1e6);
+}
+
 int gm_active(void)
 {
 	return unit != NULL;
@@ -98,7 +112,11 @@ void gm_midi(uint8_t b)
 		if (b == 0xf7 || (b & 0x80)) {
 			in_sysex = 0;
 			gm_poll(pc_now_ns());
-			if (b == 0xf7) MusicDeviceSysEx(unit, sysex, sysex_len);
+			if (b == 0xf7) {
+				uint64_t t0 = mono_ns();
+				MusicDeviceSysEx(unit, sysex, sysex_len);
+				slow("a SysEx", t0);
+			}
 			if (b == 0xf7) return;
 		}
 		else return;
@@ -124,7 +142,13 @@ void gm_midi(uint8_t b)
 		return;
 	}
 	gm_poll(pc_now_ns()); /* the sound up to this moment, before the message */
+	uint64_t t0 = mono_ns();
 	MusicDeviceMIDIEvent(unit, status, msg[0], data_bytes(status) > 1 ? msg[1] : 0, 0);
+	if (wc_trace) {
+		char what[32];
+		snprintf(what, sizeof what, "MIDI %02x %02x", status, msg[0]);
+		slow(what, t0);
+	}
 }
 
 static int check(OSStatus s, const char *what)
