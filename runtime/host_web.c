@@ -21,6 +21,11 @@ int host_has_mouse(void)
 	return 1;
 }
 
+int host_has_joystick(void)
+{
+	return 1;
+}
+
 /* ---- the picture: the page asks for it at every animation frame ---- */
 
 /* The newest frame as RGBA bytes (320x200), or NULL when it hasn't changed since the last call. */

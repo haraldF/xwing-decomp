@@ -233,6 +233,13 @@ saves. Everything under `out/` is generated and ignored.
 - discover tells drivers apart by the hash of their first 1 KB (iMUSE's all start with the same C code)
   and refuses "drivers" in the interrupt vectors (a call through a null far pointer).
 
+## Joystick
+
+- X-Wing asks for a calibration after the intro whenever a stick is there (centre, top/left, bottom/right,
+  centre again). The emulated stick is now there only when the window has a joystick or controller when
+  the game first reads port 201h (`host_has_joystick`; headless always, for WC_KEYS' %x.y/j1);
+  WC_JOYSTICK=0/1 forces it. Without one the game goes from the intro straight to registration.
+
 ## Mouse (runtime/mouse.c, host_sdl.c)
 
 - The menus use the pointer's position (AX=3, AX=4 to place it); flight steers by its movement: each

@@ -33,6 +33,16 @@ int host_has_mouse(void)
 	return window != NULL || (m && *m && *m != '0');
 }
 
+/* A joystick or game controller is connected (headless: the scripted one, WC_KEYS %x.y and j1/j2). */
+int host_has_joystick(void)
+{
+	if (!window) return 1;
+	int n = 0;
+	SDL_JoystickID *ids = SDL_GetJoysticks(&n);
+	SDL_free(ids);
+	return n > 0;
+}
+
 int host_open(void)
 {
 	const char *headless = getenv("WC_HEADLESS");
@@ -45,6 +55,7 @@ int host_open(void)
 		fprintf(stderr, "wc: no window (%s); running headless\n", SDL_GetError());
 		return 0;
 	}
+	SDL_UpdateJoysticks(); /* the devices there now, before the game asks (host_has_joystick) */
 	if (!SDL_CreateWindowAndRenderer("Wing Commander", 960, 720, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY,
 		    &window, &renderer)) {
 		fprintf(stderr, "wc: no window (%s); running headless\n", SDL_GetError());

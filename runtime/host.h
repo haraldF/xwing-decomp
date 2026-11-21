@@ -39,6 +39,8 @@ uint8_t pc_stick_key(unsigned button); /* the key a flight stick's button (from 
 _Noreturn void host_exit(int code);
 /* Provided by the host: whether there is a mouse (a window, or WC_MOUSE=1 for tests). */
 int host_has_mouse(void);
+/* Whether a joystick or game controller is there to be the PC's joystick. */
+int host_has_joystick(void);
 /* A file in the game folder was written (on closing it) or deleted: the web host keeps such files
  * (save games) across sessions. Called on the emulation's thread. */
 void host_file_saved(const char *path);

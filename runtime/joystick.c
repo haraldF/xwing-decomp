@@ -7,12 +7,14 @@
  * CPU speed. Joystick B is absent (its bits never fall), the buttons read 0 while pressed.
  * Privateer measures the same way but keeps its calibration in JOYA.DAT (GOG's: 0 to 80h, centre
  * 40h): wc_program.stick is the centre, a program's own (64 there; the range is 15/16 of it).
- * The stick is always there, centred and still unless a controller moves it: the game only acts on
- * a stick that is off centre or a button that changes, and it detects the stick once, at startup,
- * so a controller plugged in later works too. WC_JOYSTICK=0: no joystick.
+ * The stick is there when the window had a joystick or controller at the game's first look (headless
+ * always), centred and still unless a controller moves it: the game only acts on a stick that is off
+ * centre or a button that changes, and it detects the stick once, at startup. WC_JOYSTICK=0: no
+ * joystick, =1: always one (a controller plugged in later then works too).
  * A twist (roll) has no place on the game port: in flight, it sets the roll rate (like the Ins and
  * Del keys, -9..9) right where the game turns its rates into turning speeds (wc_hook). */
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -50,11 +52,15 @@ void joystick_view_reset(void)
 	atomic_store(&stick_buttons, 0);
 }
 
+/* Decided when the game first reads the port: WC_JOYSTICK=0 none, =1 always; otherwise when the host
+ * has a joystick or controller then (headless: always, for WC_KEYS). X-Wing asks for a calibration after
+ * the intro whenever a stick is there, so without one the emulated stick stays away. */
 static int is_present(void)
 {
 	if (present < 0) {
 		const char *e = getenv("WC_JOYSTICK");
-		present = !(e && !strcmp(e, "0"));
+		present = e && *e ? strcmp(e, "0") != 0 : host_has_joystick();
+		if (wc_trace) fprintf(stderr, "wc: joystick: %s\n", present ? "there" : "none");
 	}
 	return present;
 }
