@@ -200,15 +200,24 @@ void trace_ins(uint32_t at);
 /* Shadow return stack: each translated call records where it expects to continue, so that a
  * jump to that address (a hand-made return) can return from the C function instead. */
 extern uint32_t wc_ret_stack[];
+extern uint32_t wc_ret_lin[]; /* the same as runtime linear addresses, where the call knew it (else ~0) */
 extern int wc_ret_depth;
 #define WC_RET_STACK 8192
-static inline void push_ret(uint32_t code)
+static inline void push_ret_at(uint32_t code, uint32_t linear)
 {
 	if (wc_ret_depth >= WC_RET_STACK) cpu_fail("call stack overflow at", code);
+	wc_ret_lin[wc_ret_depth] = linear;
 	wc_ret_stack[wc_ret_depth++] = code;
 }
+static inline void push_ret(uint32_t code) { push_ret_at(code, UINT32_MAX); }
 static inline void pop_ret(void) { wc_ret_depth--; }
 static inline int is_return(uint32_t code) { return wc_ret_depth > 0 && wc_ret_stack[wc_ret_depth - 1] == code; }
+/* Whether a return (or jump) to runtime address linear is the current call's return: first by the
+ * address the call left on the stack, which needs no lookup of the code at linear (every RET asks). */
+static inline int returns_here(uint32_t linear)
+{
+	return wc_ret_depth > 0 && (wc_ret_lin[wc_ret_depth - 1] == linear || wc_ret_stack[wc_ret_depth - 1] == code_addr(linear));
+}
 
 /* Before every instruction: count it, deliver pending hardware interrupts (checked every 1024
  * instructions, or right away while one is pending), trace. */

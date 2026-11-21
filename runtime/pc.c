@@ -657,7 +657,7 @@ static struct { uint16_t off, stride; } swap_table[256];
 static int swap_count, swap_at = -1, swap_fork, swap_frame, swap_active, swap_every, swap_until;
 static const char *swap_shot;
 static uint8_t (*swap_m), swap_r[sizeof R];
-static uint32_t *swap_rets;
+static uint32_t *swap_rets, *swap_rets_lin;
 static int swap_ret_depth;
 static uintptr_t swap_native_sp;
 static struct {
@@ -730,10 +730,12 @@ static void swap_save(void)
 	if (!swap_m) {
 		swap_m = malloc(sizeof M);
 		swap_rets = malloc(WC_RET_STACK * sizeof *swap_rets);
+		swap_rets_lin = malloc(WC_RET_STACK * sizeof *swap_rets_lin);
 	}
 	memcpy(swap_m, M, sizeof M);
 	memcpy(swap_r, R, sizeof R);
 	memcpy(swap_rets, wc_ret_stack, wc_ret_depth * sizeof *swap_rets);
+	memcpy(swap_rets_lin, wc_ret_lin, wc_ret_depth * sizeof *swap_rets_lin);
 	swap_ret_depth = wc_ret_depth;
 	swap_saved.icount = wc_icount;
 	swap_saved.irq_pending = wc_irq_pending;
@@ -749,6 +751,7 @@ static void swap_restore(void)
 	memcpy(R, swap_r, sizeof R);
 	wc_ret_depth = swap_ret_depth;
 	memcpy(wc_ret_stack, swap_rets, wc_ret_depth * sizeof *swap_rets);
+	memcpy(wc_ret_lin, swap_rets_lin, wc_ret_depth * sizeof *swap_rets_lin);
 	wc_icount = swap_saved.icount;
 	wc_irq_pending = swap_saved.irq_pending;
 #define X(v) memcpy(&v, &swap_saved.v, sizeof v);

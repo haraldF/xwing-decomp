@@ -16,6 +16,7 @@ int64_t wc_reloc;
 uint32_t wc_watch, wc_last_ins;
 int wc_strict;
 uint32_t wc_ret_stack[WC_RET_STACK];
+uint32_t wc_ret_lin[WC_RET_STACK];
 int wc_ret_depth;
 uint32_t wc_image_lo, wc_image_hi;
 uint64_t wc_video_writes;
@@ -79,6 +80,13 @@ static const struct wc_section *section_by_index(uint32_t index)
  * (18 bytes: load segment, ..., flags at +7, 02h loaded, size in paragraphs at +8) says so. */
 static const struct wc_section *section_at(uint32_t linear)
 {
+	/* the section found last, if its record still has it loaded there: most lookups (every return checks
+	 * its target, code_addr) are in the section running now */
+	static uint32_t last_rec;
+	static const struct wc_section *last;
+	if (last && (M[last_rec + 7] & 2) && linear - (uint32_t)mrd(last_rec, 2) * 16 < (uint32_t)mrd(last_rec + 8, 2) * 16) {
+		return last;
+	}
 	uint32_t rec = (uint32_t)(wc_section_records + wc_reloc * 16);
 	for (uint32_t i = 0; i < wc_section_record_count; i++, rec += 18) {
 		if (!(M[rec + 7] & 2)) continue;
@@ -90,6 +98,8 @@ static const struct wc_section *section_at(uint32_t linear)
 				cpu_report(stderr);
 				host_exit(3);
 			}
+			last = s;
+			last_rec = rec;
 			return s;
 		}
 	}

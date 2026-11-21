@@ -121,7 +121,11 @@ saves. Everything under `out/` is generated and ignored.
   there; a plain C return went back to the far caller with 18h bytes left on the stack, the manager
   popped a wrong DS, and the flight section, entered with DS = the manager's segment, ended in its fatal
   error routine (107d2) at the launch into the Proving Ground. Ghidra leaves RET n / RETF n's target as
-  the bare offset (RET and RETF: a linear address), so those get CS added. About 14% slower headless.
+  the bare offset (RET and RETF: a linear address), so those get CS added. That made it ~14% slower
+  headless: code_addr() looks the section up in the manager's records. Calls now also record the return
+  address as the CPU pushed it (`push_ret_at`, read from the stack: CS:IP for CALLF, IP and CS for CALL),
+  and returns compare with that first (`returns_here`): the lookups went from 7% of a flight profile
+  (macOS `sample`) to none, same pictures and instruction counts.
 - Microsoft C's `__chkstk` (0387:02BE, called at function entry with the frame size in AX) pops its
   return address, moves SP down and returns with `push dx; push cx; retf`. The push+RETF rule (a jump,
   from Privateer's sound code) ran the rest of the caller nested inside it, then again: SP came out 20h

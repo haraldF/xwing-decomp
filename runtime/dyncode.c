@@ -44,7 +44,7 @@ void dyn_run(const struct wc_section *s, uint32_t code)
 		}
 		else if (b0 == 0xc3) { /* ret */
 			uint32_t target = (uint32_t)lin(cs, pop16());
-			if (!is_return(code_addr(target))) run(target);
+			if (!returns_here(target)) run(target);
 			return;
 		}
 		else {
