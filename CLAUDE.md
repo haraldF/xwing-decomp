@@ -314,6 +314,8 @@ saves. Everything under `out/` is generated and ignored.
   ROUTER typed in registration, its door); `tools/sweep.ts route...` runs discover along them, each in a
   fresh copy of the game folder (`historical:all`: 5 categories x 6 missions). After a generator change,
   sweeping the routes shows whether anything went missing. Timings are for the instruction clock.
+  `historical:all tod` (31 routes, ~2 hours) found nothing new on 2026-11-21: every historical mission
+  flew, ended and returned to the room (B-wing 6, the Death Star run, ends early: the ship crashes).
 - Historical combat: in the concourse `146000:@160.50` + a click ("Arriving at the hidden Rebel Combat
   Training Facilities"), the room by ~175000 (category arrows at 110/212,161, mission at 110/212,185;
   left door 15,120 back to the concourse). Its right door (305,120) is the briefing (Dodonna), then as in
