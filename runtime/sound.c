@@ -38,6 +38,10 @@ static void wav_close(void)
 /* Returns 0 when the sound goes nowhere. */
 int sound_open(unsigned out_rate)
 {
+	if (rate) { /* one device makes the sound: a second one's frames would go into the same stream */
+		fprintf(stderr, "wc: sound already open at %u Hz, not again at %u Hz\n", rate, out_rate);
+		return 0;
+	}
 	rate = out_rate;
 	to_host = !getenv("WC_NET_MUTE") && host_audio_open(rate); /* one PC's sound is enough when both are here */
 	const char *path = getenv("WC_WAV");

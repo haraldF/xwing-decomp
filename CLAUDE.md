@@ -211,6 +211,11 @@ saves. Everything under `out/` is generated and ignored.
     the file stays as it is); munt plays it behind the MPU-401 at 330h. GOG's record for ROLAND.MDR has
     no port (FFFFh): the driver then polled ports FFFFh/0000h for the MPU with interrupts off forever,
     so the served copy sets 330h.
+  - WC_MT32 and WC_GM together (WC_MT32 left in the shell, WC_GM=1 on the command line): both devices
+    opened the sound, the second took over the stream, and both pushed their frames into it (41 s of
+    sound for 20.6 s of game, the MT-32's 32 kHz frames in a 44.1 kHz stream): "the voice too fast, the
+    historic briefing garbled". Recordings of one device at a time never showed it. Now WC_GM wins (a
+    message says so) and sound_open() refuses a second device.
   - The window reports when its audio queue runs over 0.25 s ahead and is cleared ("dropped"), and with
     WC_TRACE the device format SDL opened. Route to Ackbar's first briefing (speech): in the concourse
     `146000:@240.70` + a click (Tour of Duty desk), `150000:@280.200` + a click starts Tour I (crawl, a

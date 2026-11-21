@@ -122,6 +122,11 @@ void mt32_init(void)
 {
 	const char *dir = getenv("WC_MT32");
 	if (!dir || !*dir) return;
+	const char *gm = getenv("WC_GM");
+	if (gm && *gm && strcmp(gm, "0")) { /* one music device: both made the sound twice, too fast and garbled */
+		fprintf(stderr, "wc: WC_MT32 ignored: WC_GM chooses General MIDI\n");
+		return;
+	}
 	const char *only = getenv("WC_MT32_MACHINE");
 	for (size_t i = 0; i < sizeof machines / sizeof *machines && !synth; i++) {
 		const char *machine = only && *only ? only : machines[i];
