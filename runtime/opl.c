@@ -1,5 +1,7 @@
 /* AdLib: the OPL2 at ports 388h (index, status) and 389h (data), emulated by Nuked-OPL3
- * (third_party/Nuked-OPL3, LGPL 2.1), which runs in OPL2 mode until a program enables OPL3.
+ * (third_party/Nuked-OPL3, LGPL 2.1), which runs in OPL2 mode until a program enables OPL3; its
+ * second register bank is at 38Ah/38Bh (X-Wing's FM4.MDR: four-operator voices, stereo). The Sound
+ * Blaster 16 has the same chip at 2x0h-2x3h and 2x8h/2x9h (sb.c passes them on).
  * Samples are made on the emulation's thread up to the current real time whenever devices are
  * polled, so register writes land at about the right moment; the host plays them. */
 #include "host.h"
@@ -15,7 +17,7 @@ int mt32_active(void);
 #define OPL_RATE 49716u /* the chip's own sample rate (14.31818 MHz / 288) */
 
 static opl3_chip chip;
-static uint8_t index_reg;
+static uint16_t index_reg;   /* 100h + the index for the second bank */
 static int playing;          /* there is somewhere for the samples to go */
 static uint64_t start_ns, frames_done;
 
@@ -58,7 +60,7 @@ void opl_poll(uint64_t now)
 
 uint64_t opl_in(uint64_t port)
 {
-	if (port == 0x388) {
+	if (port == 0x388 || port == 0x38a) {
 		io_ns += 1000;
 		timers(pc_now_ns() + io_ns);
 		return status;
@@ -68,8 +70,8 @@ uint64_t opl_in(uint64_t port)
 
 void opl_out(uint64_t port, uint64_t value)
 {
-	if (port == 0x388) {
-		index_reg = (uint8_t)value;
+	if (port == 0x388 || port == 0x38a) {
+		index_reg = (uint16_t)((uint8_t)value | (port == 0x38a ? 0x100 : 0));
 		return;
 	}
 	uint8_t v = (uint8_t)value;

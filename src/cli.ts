@@ -375,6 +375,13 @@ async function discover(play: boolean): Promise<void> {
     if (res.status === 5 && loaded && capture) {
       const off = parseInt(loaded[2]!, 16);
       const image = readFileSync(capture);
+      // a call into zeroed memory (a far pointer not set yet) is no driver: one captured from play
+      // decoded as 31000 "add [bx+si],al", and zeroed memory anywhere then matched it
+      if (image.subarray(0, 1024).every((b) => b === 0) || image.subarray(off, off + 16).every((b) => b === 0)) {
+        console.log(`round ${round}: a call to ${loaded[1]}:${loaded[2]}, into zeroed memory, not capturing it:`);
+        console.log((res.stderr ?? "").split("\n").slice(-8).join("\n"));
+        break;
+      }
       const drivers = readDrivers();
       // iMUSE's drivers all start with the same C code: compare their first 1 KB, not the entry
       const same = drivers.find((d) => driverHash(readFileSync(path.join(loadedDir, d.file))) === driverHash(image));

@@ -174,10 +174,31 @@ saves. Everything under `out/` is generated and ignored.
   init: -1 is "Error in Sound Config! Run setmuse!").
 - SETMUSE.INI: the music and wave drivers' names (14 bytes each), then a record per driver of 30 bytes:
   the name, then port, IRQ, DMA, ..., HDMA words (FFFFh unset). GOG's: FM4.MDR and SB16.WDR at 220h,
-  IRQ 7, DMA 1, HDMA 5. SB16.WDR fails with the runtime's card (original Sound Blaster at IRQ 5: no
-  DSP 4.x, no SB16 mixer), so the test folder's SETMUSE.INI names SBCLONE.WDR (220h, IRQ 5, DMA 1).
-  FM4 is OPL3 four-operator music; opl.c only has 388h/389h (Nuked-OPL3 could do the second bank at
-  38Ah/38Bh).
+  IRQ 7, DMA 1, HDMA 5; that works as it is now:
+  - sb.c is a Sound Blaster 16: DSP 4.05 (41h rate, Bxh/Cxh 8- and 16-bit mono/stereo DMA, pause,
+    continue, exit auto-initialize, E0h/E3h), the mixer (80h IRQ, 81h DMA, 82h which interrupt; 2xEh
+    acknowledges 8-bit, 2xFh 16-bit), the second DMA controller (C0h-DEh, channels 4-7 in words, pages
+    8Bh/89h/8Ah/8Fh), IRQ 7 / DMA 1 / HDMA 5 by default, or what SETMUSE.INI's record for the wave
+    driver names (dos.c `setmuse_ini` -> `sb_configure`: the test folder's SBCLONE.WDR is at IRQ 5, and
+    at 7 its sounds never ended, so the registration room's door, which waits for its sound, never
+    opened). SB16.WDR sets time constant A5h and plays 8-bit
+    stereo auto-initialize (C6h 20h, 512 samples): a time constant is the frame rate for these commands
+    (as in DOSBox; 256 - 1000000/11025 is the mono formula), not the byte rate of an SB Pro.
+  - SB16.WDR's interrupt handler (905cc) reads base + 82h (2A2h: nothing there; it means the mixer's
+    register 82h) and calls the sound engine only when bit 0 is set. An empty ISA port reads FFh, so on
+    real cards (and in DOSBox) it always does; the runtime read 0 from ports nothing claims, the engine
+    never mixed, the DMA buffer stayed silent (80h) and the door waited forever. Empty ports read all
+    ones now (pc.c port_in); the intro's picture and instruction count didn't change.
+  - Checked by recording (WC_WAV) along the route to the cockpit with and without the card's output: the
+    digital part peaks at 8000-13000 in the intro and in flight. Without a card (WC_SB=0) GOG's
+    SETMUSE.INI makes the game quit with "Error in Sound Config!", as on DOS.
+  - opl.c has OPL3's second register bank at 38Ah/38Bh (FM4.MDR's four-operator voices, in stereo), and
+    the SB16's FM ports 2x0h-2x3h/2x8h-2x9h go there too.
+  - WC_MT32=ROM folder: dos.c serves SETMUSE.INI with ROLAND.MDR as the music driver (`setmuse_ini`,
+    the file stays as it is); munt plays it behind the MPU-401 at 330h.
+- A driver "da000" captured during play was all zeros (a call into zeroed memory): the runtime then took
+  any zeroed memory for it, and a discover round decoded 31000 `add [bx+si],al`. discover now refuses
+  captures that are zeros at the start or at the called offset.
 - The game loads the engine twice (511Dh, then 5E96h) and the first never puts INT 8 back, so the
   second chains to the first's handler, still in memory (as on DOS).
 - Drivers with relocations (cpu.c, dos.c, WcRecomp driver mode): dos.c remembers each 4B03h load (seg,
@@ -238,8 +259,9 @@ saves. Everything under `out/` is generated and ignored.
   gate by ~178000, no missing code to 215000. (Enter and the officer don't leave registration; a click
   lasts 30 ticks in these scripts.) `180000:+backspace,180030:-backspace` is full throttle (speed 100),
   `186000:%30.0,190000:%0.0` turns with the stick: flown to 220000 without missing code.
-- Not tried yet: flying the course through, missions, the window (`npm run play`), sound output, GOG's own
-  SB16/FM4 configuration.
+- Sound: GOG's configuration (FM4.MDR OPL3 music, SB16.WDR digital) and WC_MT32 (ROLAND.MDR) both run the
+  route to the cockpit headless without missing code (see "Sound").
+- Not tried yet: flying the course through, missions, General MIDI (GMIDI.MDR: no synthesizer here).
 
 ## Conventions
 

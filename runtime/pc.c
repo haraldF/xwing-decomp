@@ -1472,7 +1472,10 @@ static void eoi(void)
 
 uint64_t port_in(uint64_t port, int size)
 {
-	uint64_t v = 0;
+	/* nothing at a port: the ISA bus floats to all ones (as in DOSBox). X-Wing's SB16.WDR reads its
+	 * interrupt status at base + 82h (2A2h, nothing there) and runs the sound engine only when bit 0 is
+	 * set: with 0 no digital sound ever played, and the registration room's door waited for its sound */
+	uint64_t v = size >= 4 ? 0xffffffffu : size == 2 ? 0xffff : 0xff;
 	switch (port) {
 	case 0x20: v = pic_in_service; break;
 	case 0x21: v = pic_mask; break;
@@ -1495,7 +1498,7 @@ uint64_t port_in(uint64_t port, int size)
 	case 0x201: v = joystick_in(); break;
 	case 0x64: v = kbd_head != kbd_tail ? 1 : 0; break;
 	case 0x3c7: case 0x3c8: case 0x3c9: case 0x3da: v = vga_in(port); break;
-	case 0x388: case 0x389: v = opl_in(port); break;
+	case 0x388: case 0x389: case 0x38a: case 0x38b: v = opl_in(port); break;
 	case 0x330: case 0x331: v = mt32_in(port); break;
 	default: if (sb_port(port)) v = sb_in(port); break;
 	}
@@ -1516,7 +1519,7 @@ void port_out(uint64_t port, uint64_t value, int size)
 		break;
 	case 0x3c7: case 0x3c8: case 0x3c9: vga_out(port, value); break;
 	case 0x201: joystick_out(); break;
-	case 0x388: case 0x389: opl_out(port, value); break;
+	case 0x388: case 0x389: case 0x38a: case 0x38b: opl_out(port, value); break;
 	case 0x330: case 0x331: mt32_out(port, value); break;
 	default: if (sb_port(port)) sb_out(port, value); break;
 	case 0x43:

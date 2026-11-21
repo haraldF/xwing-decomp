@@ -217,6 +217,61 @@ static int sound_cfg(const char *dos, const char *path, int flags)
 	return fd;
 }
 
+/* X-Wing's SETMUSE.INI begins with the music driver's file name (14 bytes): with WC_MT32 the game reads
+ * ROLAND.MDR there and the MT-32 at 330h in its record, the wave driver and the rest as they are. The file stays as it is. Returns an unlinked copy to read, or -1 for the file itself. */
+int mt32_active(void);
+void sb_configure(int irq, int dma, int hdma);
+
+static int setmuse_ini(const char *dos, const char *path, int flags)
+{
+	const char *base = strrchr(dos, '\\') ? strrchr(dos, '\\') + 1 : strchr(dos, ':') ? strchr(dos, ':') + 1 : dos;
+	if (strcmp(wc_program.exe, "BWING.EXE") || strcasecmp(base, "SETMUSE.INI") || (flags & O_ACCMODE) != O_RDONLY) {
+		return -1;
+	}
+	FILE *f = fopen(path, "rb");
+	if (!f) return -1;
+	char data[4096];
+	size_t n = fread(data, 1, sizeof data, f);
+	fclose(f);
+	if (n < 28) return -1;
+	/* the wave driver's record (name, then port, IRQ, DMA, ..., high DMA words): the Sound Blaster takes
+	 * its IRQ and DMA channels (GOG's SB16.WDR: 7, 1, 5; an SBCLONE.WDR at IRQ 5 got no interrupts at 7,
+	 * its sounds never ended and the registration room's door never opened) */
+	char wave[15] = { 0 };
+	memcpy(wave, data + 14, 14);
+	for (size_t i = 28; wave[0] && i + 30 <= n; i++) {
+		if (!strcasecmp(data + i, wave) && (i == 28 || data[i - 1] != '.')) {
+			const uint8_t *w = (const uint8_t *)data + i + 14;
+			int irq = w[2] | w[3] << 8, dma = w[4] | w[5] << 8, hdma = w[10] | w[11] << 8;
+			if (irq != 0xffff) sb_configure(irq, dma, hdma == 0xffff ? -1 : hdma);
+			break;
+		}
+	}
+	if (!mt32_active()) return -1; /* WC_MT32 named a folder with the ROMs */
+	memset(data, 0, 14);
+	memcpy(data, "ROLAND.MDR", 10);
+	/* its record: the name (14 bytes), then port, IRQ, DMA... words, FFFFh where SETMUSE didn't set them
+	 * (GOG's): the driver then talked to ports FFFFh/0000h and waited for them with interrupts off */
+	for (size_t i = 28; i + 16 <= n; i++) {
+		if (!memcmp(data + i, "ROLAND.MDR", 11)) {
+			if ((uint8_t)data[i + 14] == 0xff && (uint8_t)data[i + 15] == 0xff) {
+				data[i + 14] = 0x30;
+				data[i + 15] = 0x03;
+			}
+			break;
+		}
+	}
+	char tmp[] = "/tmp/wc-setmuse-XXXXXX";
+	int fd = mkstemp(tmp);
+	if (fd < 0) return -1;
+	unlink(tmp);
+	if (write(fd, data, n) != (ssize_t)n || lseek(fd, 0, SEEK_SET) != 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
 static void open_file(int flags, const char *what)
 {
 	char dos[128], path[1024];
@@ -228,6 +283,7 @@ static void open_file(int flags, const char *what)
 	int ems_dev = !strcasecmp(base, "EMMXXXX0") && ems_enabled();
 	if (ems_dev) snprintf(path, sizeof path, "/dev/null");
 	int cfg = dos[0] && !ems_dev ? sound_cfg(dos, path, flags) : -1;
+	if (cfg < 0 && dos[0] && !ems_dev) cfg = setmuse_ini(dos, path, flags);
 	int fd = cfg >= 0 ? cfg
 		: !dos[0] ? (errno = ENOENT, -1)
 		: stat(path, &st) == 0 && S_ISDIR(st.st_mode) ? (errno = EACCES, -1) /* DOS can't open folders */
