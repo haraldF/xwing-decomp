@@ -285,8 +285,12 @@ saves. Everything under `out/` is generated and ignored.
   x c m 1-0 [ ] = - tab f1-f10 p p 300 ticks apart, then H (abort): "view your flight recorder film
   (Y/N)?" by ~209900, N at 210000, the hangar, the debriefing by ~224900 (Enter does nothing there), the
   door at 270,100 back to the Proving Ground room: no missing code left. One of v/b/n opens the camera view.
-- Not tried yet: the flight recorder (Y), the camera view, other ships and levels, the clock running out,
-  passing gates, missions.
+- Also without missing code now: Y (the flight recorder: Play/Rew/Adv and clicks in the picture; Esc
+  leaves it), the camera keys v/b/n (Esc back), the Y-wing, A-wing and B-wing (the right arrow by the
+  ship's name at 192,165, clicked from 170000; the room comes at ~169000), and the clock running out after
+  8 minutes (straight ahead, and weaving at random with fire: the debriefing). Scripts: scratchpad-style
+  generators of WC_KEYS, see the session notes; random flying never passed or missed a gate.
+- Not tried yet: passing or missing gates, hitting targets, higher levels, missions.
 
 ## Conventions
 
