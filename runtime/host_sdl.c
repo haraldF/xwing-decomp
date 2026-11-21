@@ -305,8 +305,9 @@ static void gamepad(const SDL_Event *e)
 
 /* A joystick that isn't a gamepad (a flight stick): X and Y steer, the trigger (button 1) and the
  * thumb button (2) are the joystick's; other buttons press keys (pc_stick_key: 3 Enter, 4 Tab,
- * WC_STICK_KEYS), the hat up/down + and -,
- * left/right , and . (roll), which repeat while held like keys: the game rolls faster with each.
+ * WC_STICK_KEYS), the hat up/down + and -, left/right rolls: X-Wing rolls with the stick's x while
+ * button 2 is held (it has no roll keys; WC1's , and . hide the cockpit here), so the hat holds button 2
+ * and the stick's x full left or right.
  * The twist doesn't roll: twisting while steering rolled too much. WC_ROLL_AXIS=n rolls with axis n
  * (flight sticks order their axes X, Y, twist (Rz), throttle: 2). A wider dead zone keeps steering
  * from rolling; and the axis counts only once it has been centred, so a throttle there doesn't roll
@@ -314,16 +315,6 @@ static void gamepad(const SDL_Event *e)
 static int roll_axis = -2;    /* -2: not read yet */
 static bool roll_centred;
 static uint8_t hat;          /* the hat's last position */
-static uint8_t roll_key;     /* , or . held by the hat */
-static uint64_t roll_next_ns; /* when it repeats */
-
-static void roll_repeat(void)
-{
-	if (roll_key && SDL_GetTicksNS() >= roll_next_ns) {
-		pc_key(roll_key);
-		roll_next_ns += 70000000; /* ~14 per second, from the start */
-	}
-}
 
 static void joystick(const SDL_Event *e)
 {
@@ -350,8 +341,7 @@ static void joystick(const SDL_Event *e)
 		/* let go of what the hat held */
 		if (hat & SDL_HAT_UP) pc_key(0x0d | 0x80);
 		if (hat & SDL_HAT_DOWN) pc_key(0x0c | 0x80);
-		if (roll_key) pc_key(roll_key | 0x80);
-		hat = roll_key = 0;
+		hat = 0;
 		pc_joystick(0, 0, 0, 0);
 		return;
 	}
@@ -363,13 +353,6 @@ static void joystick(const SDL_Event *e)
 		uint8_t now = e->jhat.value;
 		if ((now ^ hat) & SDL_HAT_UP) pc_key(0x0d | (now & SDL_HAT_UP ? 0 : 0x80));
 		if ((now ^ hat) & SDL_HAT_DOWN) pc_key(0x0c | (now & SDL_HAT_DOWN ? 0 : 0x80));
-		uint8_t roll = now & SDL_HAT_LEFT ? 0x33 : now & SDL_HAT_RIGHT ? 0x34 : 0;
-		if (roll != roll_key) {
-			if (roll_key) pc_key(roll_key | 0x80);
-			roll_key = roll;
-			roll_next_ns = SDL_GetTicksNS();
-			roll_repeat();
-		}
 		hat = now;
 	}
 	int roll = 0;
@@ -378,8 +361,13 @@ static void joystick(const SDL_Event *e)
 		if (!roll) roll_centred = true;
 		if (!roll_centred) roll = 0;
 	}
-	pc_joystick(dead_zone(SDL_GetJoystickAxis(j, 0), 100), dead_zone(SDL_GetJoystickAxis(j, 1), 100), roll,
-		(SDL_GetJoystickButton(j, 0) ? 1 : 0) | (SDL_GetJoystickButton(j, 1) ? 2 : 0));
+	int x = dead_zone(SDL_GetJoystickAxis(j, 0), 100);
+	int buttons = (SDL_GetJoystickButton(j, 0) ? 1 : 0) | (SDL_GetJoystickButton(j, 1) ? 2 : 0);
+	if (hat & (SDL_HAT_LEFT | SDL_HAT_RIGHT)) { /* roll */
+		x = hat & SDL_HAT_LEFT ? -1000 : 1000;
+		buttons |= 2;
+	}
+	pc_joystick(x, dead_zone(SDL_GetJoystickAxis(j, 1), 100), roll, buttons);
 }
 
 /* ---- sound: the emulation's samples into an SDL audio stream (it converts the rate) ---- */
@@ -485,7 +473,6 @@ _Noreturn void host_run(void (*game)(void))
 			case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: SDL_SetWindowRelativeMouseMode(window, false); break;
 			}
 		}
-		roll_repeat();
 		/* captured in full screen, and while the game steers by the mouse's movement (X-Wing's flight):
 		 * in a window the pointer would stop at the window's edge, and with it the steering */
 		int capture = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) || pc_mouse_wants_motion();

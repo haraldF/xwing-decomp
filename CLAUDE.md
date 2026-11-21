@@ -252,6 +252,10 @@ saves. Everything under `out/` is generated and ignored.
   centre again). The emulated stick is now there only when the window has a joystick or controller when
   the game first reads port 201h (`host_has_joystick`; headless always, for WC_KEYS' %x.y/j1);
   WC_JOYSTICK=0/1 forces it. Without one the game goes from the intro straight to registration.
+- X-Wing rolls with the stick's x while button 2 is held (button 2 alone does nothing); it has no roll
+  keys, and WC1's `,`/`.`, which the hat's left/right pressed, hide the cockpit here (`.` held: cockpit
+  gone). The hat's left/right now holds button 2 and the stick's x at full left/right (host_sdl.c).
+  Checked headless: `+j2` then `%100.0` rolls, `%100.0` alone turns.
 
 ## Mouse (runtime/mouse.c, host_sdl.c)
 
