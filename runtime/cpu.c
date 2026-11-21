@@ -417,11 +417,17 @@ void calls_init(void)
 	if (s && sscanf(s, "%llu:%llu:%x", &a, &b, &c) >= 2) calls_from = a, calls_to = b, calls_stack = c;
 }
 
+void dyn_run(const struct wc_section *s, uint32_t code);
+
 void run_code(uint32_t code)
 {
 	if (calls_to) count_call(code);
 	const struct wc_section *s = section_code(code);
 	const struct wc_driver *d = s ? NULL : driver_code(code);
+	if (s && code >= s->dyn_lo && code < s->dyn_hi) { /* code the program generated: interpreted */
+		dyn_run(s, code);
+		return;
+	}
 	if (s) {
 		int k = find_in(s->addr, s->count, code);
 		if (k >= 0) {
@@ -448,6 +454,7 @@ void run_code(uint32_t code)
 	if (pc_view_child() && !getenv("WC_VIEW_LOG")) _exit(4);
 	fprintf(stderr, "wc: missing code at %05x\n", code);
 	cpu_report(stderr);
+	wc_dump_memory("missing code");
 	host_exit(4);
 }
 

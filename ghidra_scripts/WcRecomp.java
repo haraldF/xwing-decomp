@@ -442,7 +442,10 @@ public class WcRecomp extends GhidraScript {
 		t.append("};\n\nconst struct wc_section wc_sec_").append(section).append(" = { ").append(section)
 				// six digits: not taken for code addresses by sectionBiased
 				.append(String.format(", 0x%06x, 0x%06x", secLo, secHi - secLo))
-				.append(", 0x").append(Long.toHexString(secVirt)).append(", ").append(owner.size()).append(", addr, func };\n");
+				.append(", 0x").append(Long.toHexString(secVirt)).append(", ").append(owner.size()).append(", addr, func")
+				// (X-Wing) the unrolled runs' area: the game generates the code there (dyncode.c interprets it)
+				.append(runsLo < 0 ? ", 0, 0" : String.format(", 0x%06x, 0x%06x", secVirt + runsLo - secLo, secVirt + runsHi - secLo))
+				.append(" };\n");
 		writeIfChanged(out.resolve(prefix + "tables.c"), sectionBiased(t.toString()));
 		println(String.format("WcRecomp: section %d: %d functions + %d fragments, %d instructions; %d CS fixes, " +
 			"%d near wrap fixes, %d segment override fixes, %d relocated constants, %d return offset fixes, %d unhandled p-code ops",
@@ -1247,6 +1250,8 @@ public class WcRecomp extends GhidraScript {
 
 	/** (X-Wing) instructions of unrolled runs (address -> position of their 16-bit displacement) */
 	private final Map<Long, Integer> runDisp = new HashMap<>();
+	/** (X-Wing) the area the unrolled runs are in, which the game rewrites at runtime (-1: none) */
+	private long runsLo = -1, runsHi = -1;
 
 	/**
 	 * (X-Wing) Unrolled runs that the game modifies: section 22's sprite scaler has nine runs of 160-190
@@ -1296,6 +1301,8 @@ public class WcRecomp extends GhidraScript {
 				if (pi != null && pi.getLength() == len && !NOT_CODE.contains(pi.getMnemonicString()) &&
 						!pi.getMnemonicString().startsWith("F")) {
 					starts.add(s.start + a);
+					runsLo = runsLo < 0 ? s.start + a : Math.min(runsLo, s.start + a);
+					runsHi = Math.max(runsHi, s.start + a + (long) found * len + 16); /* and what follows the last */
 					for (int k = 0; k < found; k++) {
 						runDisp.put(s.start + a + (long) k * len, len - 2);
 					}

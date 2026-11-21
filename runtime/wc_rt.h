@@ -79,6 +79,7 @@ struct wc_section {
 	uint32_t count;                     /* instructions */
 	const uint32_t *addr;               /* their code addresses, sorted */
 	void (*const *func)(uint32_t);      /* the C function containing each */
+	uint32_t dyn_lo, dyn_hi;            /* code it generates at runtime (dyncode.c), as code addresses */
 };
 
 /* Code address (of the generated code) for a runtime linear address reached with the current CS,

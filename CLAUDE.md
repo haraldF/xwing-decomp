@@ -142,6 +142,15 @@ saves. Everything under `out/` is generated and ignored.
   Seeding the instructions one by one would have copied the rest of the run into each fragment; discover
   found them one round at a time. Its jump tables (`jmp word ptr cs:[eax]` after 7a1bed and 7a1cdf) are
   patched at runtime too (798be8 `mov cs:[bx],dx`), but they are data, read from memory anyway.
+- That is not enough: the area holding the runs (7a4cb2-7a64cd) is a buffer the game *generates* its
+  drawing code into, with another layout than the file's: stores `88 87 disp16`, a reload of BX and DS
+  (`2e 8b 1e`/`2e 8e 1e` + an address: `mov bx,cs:[d9f8]`, `mov ds,cs:[d9f6]`) moved to where a sprite
+  crosses a segment, RETs written in, and calls 2 bytes into a store, whose displacement then executes as
+  `mov reg8,imm8` (b0 ff: mov al,0FFh). Seen in a memory dump at a "missing code" (which now writes
+  WC_DUMP's file too). WcRecomp records the area in the section's table (`wc_section.dyn_lo/dyn_hi`),
+  and run_code() hands addresses there to runtime/dyncode.c, which interprets exactly those instructions
+  and stops with their bytes on anything else. Before that, flying with keys pressed ran the recompiled
+  stores past their RET into the code after them, and on into pixel data ("driver" dc000, removed).
 - Microsoft C's switch: `cmp ax,N; jbe +3; jmp default (or ja default); shl ax,1; xchg ax,bx;
   jmp cs:[bx+table]` (WcSwitches.caseCount follows the XCHG, WcRecomp.mscCaseCount reads the bytes).
   printf's state machine (0387:0E28, `jmp cs:[bx+0dc6]` indexed through XLAT tables) has no bound and
@@ -271,7 +280,13 @@ saves. Everything under `out/` is generated and ignored.
   `186000:%30.0,190000:%0.0` turns with the stick: flown to 220000 without missing code.
 - Sound: GOG's configuration (FM4.MDR OPL3 music, SB16.WDR digital), WC_MT32 (ROLAND.MDR) and WC_GM
   (GMIDI.MDR) all run the route to the cockpit headless without missing code (see "Sound").
-- Not tried yet: flying the course through, missions.
+- A Proving Ground round headless (scratch copy of the test folder, WC_MOUSE=1): the route to the cockpit,
+  then throttle, stick moves with the button, Space, the left button, and the keys t y r u i o a s d f g w
+  x c m 1-0 [ ] = - tab f1-f10 p p 300 ticks apart, then H (abort): "view your flight recorder film
+  (Y/N)?" by ~209900, N at 210000, the hangar, the debriefing by ~224900 (Enter does nothing there), the
+  door at 270,100 back to the Proving Ground room: no missing code left. One of v/b/n opens the camera view.
+- Not tried yet: the flight recorder (Y), the camera view, other ships and levels, the clock running out,
+  passing gates, missions.
 
 ## Conventions
 
