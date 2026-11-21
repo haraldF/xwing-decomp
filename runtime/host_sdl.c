@@ -13,6 +13,8 @@
 #include "host.h"
 #include "net.h"
 
+extern int wc_trace;
+
 static SDL_Window *window;
 static SDL_Renderer *renderer;
 static SDL_Texture *picture; /* 320x200, the frame in colour */
@@ -381,6 +383,13 @@ int host_audio_open(unsigned rate)
 		return 0;
 	}
 	audio_rate = rate;
+	if (wc_trace) {
+		SDL_AudioSpec dev;
+		int frames = 0;
+		if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(audio), &dev, &frames)) {
+			fprintf(stderr, "wc: sound at %u Hz to a device at %d Hz, %d channels, %d frames\n", rate, dev.freq, dev.channels, frames);
+		}
+	}
 	static int16_t silence[2 * 4096];
 	SDL_PutAudioStreamData(audio, silence, (int)(rate * 60 / 1000) * 4); /* 60 ms ahead against gaps */
 	SDL_ResumeAudioStreamDevice(audio);
@@ -392,6 +401,8 @@ void host_audio(const int16_t *frames, unsigned count)
 {
 	if (!audio) return;
 	if (SDL_GetAudioStreamQueued(audio) > (int)(audio_rate * 4 / 4)) { /* over 0.25 s behind: catch up */
+		static unsigned drops;
+		if (wc_trace || !drops) fprintf(stderr, "wc: sound %u: over 0.25 s queued, dropped\n", ++drops);
 		SDL_ClearAudioStream(audio);
 	}
 	SDL_PutAudioStreamData(audio, frames, (int)count * 4);

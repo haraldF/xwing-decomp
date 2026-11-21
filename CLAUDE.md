@@ -198,6 +198,10 @@ saves. Everything under `out/` is generated and ignored.
     the file stays as it is); munt plays it behind the MPU-401 at 330h. GOG's record for ROLAND.MDR has
     no port (FFFFh): the driver then polled ports FFFFh/0000h for the MPU with interrupts off forever,
     so the served copy sets 330h.
+  - The window reports when its audio queue runs over 0.25 s ahead and is cleared ("dropped"), and with
+    WC_TRACE the device format SDL opened. Route to Ackbar's first briefing (speech): in the concourse
+    `146000:@240.70` + a click (Tour of Duty desk), `150000:@280.200` + a click starts Tour I (crawl, a
+    cutscene), the briefing by 184000.
   - WC_GM=1 (or WC_GM=a .sf2/.dls file): General MIDI (GMIDI.MDR, db000) through Apple's DLS synthesizer
     (runtime/gm.c, AudioToolbox, its built-in Roland GS sound set; macOS builds only), rendered offline on
     the emulation thread like munt, at 0.6 of its level (it plays X-Wing's music near full scale). The
