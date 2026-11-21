@@ -225,8 +225,9 @@ saves. Everything under `out/` is generated and ignored.
   `@70.120` the tech room, `@210.110` the film room, `@290.170` back to registration. In the Proving
   Ground room the door on the right `170000:@290.60` + a click launches: the X-wing cockpit at the first
   gate by ~178000, no missing code to 215000. (Enter and the officer don't leave registration; a click
-  lasts 30 ticks in these scripts.)
-- Not tried yet: flying (throttle, stick), missions, the window (`npm run play`), sound output, GOG's own
+  lasts 30 ticks in these scripts.) `180000:+backspace,180030:-backspace` is full throttle (speed 100),
+  `186000:%30.0,190000:%0.0` turns with the stick: flown to 220000 without missing code.
+- Not tried yet: flying the course through, missions, the window (`npm run play`), sound output, GOG's own
   SB16/FM4 configuration.
 
 ## Conventions
