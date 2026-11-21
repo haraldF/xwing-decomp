@@ -77,6 +77,9 @@ Music: GOG's setup is FM (OPL3) music and Sound Blaster 16 effects. `WC_MT32=fol
 images, played by munt) or `WC_GM=1` (General MIDI through the Mac's built-in synthesizer; `WC_GM=file.sf2`
 for a SoundFont of your own) switch the music to those; SETMUSE.INI stays as it is.
 
+To find code before the game stops for it in play: `node tools/sweep.ts historical:all tod proving:0`
+runs discover along scripted routes (`tools/route.ts`) in copies of the game folder.
+
 `out/bin/xwing` takes wc-decomp's environment variables: `WC_HEADLESS=1`, `WC_KEYS=tick:key,...`,
 `WC_TRACE=1` (DOS calls), `WC_SCREENSHOT=file` (`tools/screenshot.py file out.png`), `WC_CYCLES`, ...
 

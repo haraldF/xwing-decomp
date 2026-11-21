@@ -309,6 +309,11 @@ saves. Everything under `out/` is generated and ignored.
   Exit to DOS at 230,185 ends the program with DOS 4Ch, errorlevel 3); alt-E ejects: "The Mission was a
   Failure!" debriefing, its door (270,100) back to the briefing. No missing code left on these paths.
   Alt-Q does nothing.
+- `tools/route.ts` prints the WC_KEYS of these routes (concourse, proving [ship] [film], timeout, tod,
+  exit, historical <category> <mission>), each starting like a first start (calibration, a new pilot
+  ROUTER typed in registration, its door); `tools/sweep.ts route...` runs discover along them, each in a
+  fresh copy of the game folder (`historical:all`: 5 categories x 6 missions). After a generator change,
+  sweeping the routes shows whether anything went missing. Timings are for the instruction clock.
 - Historical combat: in the concourse `146000:@160.50` + a click ("Arriving at the hidden Rebel Combat
   Training Facilities"), the room by ~175000 (category arrows at 110/212,161, mission at 110/212,185;
   left door 15,120 back to the concourse). Its right door (305,120) is the briefing (Dodonna), then as in
