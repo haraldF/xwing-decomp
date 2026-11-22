@@ -245,6 +245,18 @@ saves. Everything under `out/` is generated and ignored.
   still does, but that handler has no relocated constants.)
 - discover tells drivers apart by the hash of their first 1 KB (iMUSE's all start with the same C code)
   and refuses "drivers" in the interrupt vectors (a call through a null far pointer).
+- Each iMUSE driver's entry (offset 0) calls through a table of near function pointers at its data
+  segment's offset 0 (`cmp di,N` with N = 10 in the MDRs, 7 in the WDRs; 0 = no function), and IMUSE.ENG
+  has command tables in its data (21 entries at 5BACh, 8 at 6008h); the wave drivers also hand the engine
+  a far pointer to code (segment word relocated, 0). Ghidra finds none of them: play stopped for them one
+  at a time (b005e), so all were read from the captures and put into entries.txt (20, Nov 2026). A new
+  driver needs the same.
+- Far code pointers built in two registers (`mov bx,117Eh; mov si,3826h`, the segment relocated, then
+  pushed as a callback; or two `push imm`) aren't followed by Ghidra either. A scan of the MZ relocations
+  of BWING.EXE and every section program for such pairs found 30 targets in sections not recompiled
+  besides 30117e (17 with a prologue, 13 frameless or a bare `retf` after a `retf`); the other "targets"
+  were strings and tables (sections keep far data in segments of their own code area). Resident code
+  addresses in entries.txt are Ghidra's (10000h + the image offset), sections' virtual.
 
 ## Joystick
 
