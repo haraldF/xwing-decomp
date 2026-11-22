@@ -53,6 +53,11 @@ out/bin/xwing ../game-xwing/game
 
 The game writes into its folder (its options and pilots): test in a copy.
 
+`npm run play` starts the game in a window (recompiling and starting it again when it reaches code that
+wasn't recompiled). Before each start it copies the pilots (`*.PLT`) into `backups/<date-time>/` next to
+the game folder (`../game-xwing/backups/`), except pilots killed in action and those unchanged since
+their last backup. To restore one, copy it back while the game isn't running.
+
 ## How it works
 
 `BWING.EXE` is a 16-bit real-mode Microsoft C 7 program. Most of its code is in .RTLink/Plus

@@ -293,6 +293,10 @@ saves. Everything under `out/` is generated and ignored.
   `</dev/null`, or the process stops at once (no screenshot, nothing printed).
 - zsh: `WC_KEYS=$t:quit` is `$t` with the `:q` modifier; write `"${t}:quit"`.
 - discover's first round runs the existing binary: `npm run build` after runtime changes.
+- Pilot files (`*.PLT`, 1706 bytes): byte 2 is the status, 0 alive, 1 captured, 2 killed ("(Captured)",
+  "(Killed)" in the registration; 3 showed the next string, "register.lfd"). Checked headless by
+  setting it in copies of a pilot. `play` backs the pilots up before each start (cli.ts `backupPilots`,
+  into `backups/<local date-time>/` beside the game folder), skipping killed and unchanged ones.
 - Never rewrite entries.txt or drivers.txt by opening them for writing before reading them (that wiped
   them once and discover renumbered the drivers).
 

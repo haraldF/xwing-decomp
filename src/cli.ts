@@ -16,7 +16,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { findGhidra, runHeadless } from "./ghidra.ts";
@@ -357,6 +357,7 @@ async function discover(play: boolean): Promise<void> {
   // play: in the window, without a time limit, at the normal speed; the game starts again after each recompile
   mkdirSync(capturesDir, { recursive: true });
   for (let round = 1; round <= 50; round++) {
+    if (play) backupPilots();
     const env = play ? { ...process.env, WC_LOADED_DIR: capturesDir }
       : { ...process.env, WC_LOADED_DIR: capturesDir, WC_HEADLESS: "1" };
     const res = spawnSync(bin, [gameDir, ...positionals.slice(1)], {
@@ -434,6 +435,42 @@ async function discover(play: boolean): Promise<void> {
     appendFileSync(entriesFile, `${missing}\n`);
     await doRecomp([target]);
   }
+}
+
+/** a pilot file's status (checked headless in the registration): 0 alive, 1 captured, 2 killed */
+const PILOT_STATUS_AT = 2;
+const PILOT_KILLED = 2;
+
+/**
+ * play: before each start, copies the game folder's pilots (*.PLT) into backups/<date-time>/ next to it,
+ * except those killed in action and those unchanged since their last backup.
+ */
+function backupPilots(): void {
+  const backups = path.join(gameDir, "..", "backups");
+  const now = new Date(), two = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}-` +
+    `${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`; // local time
+  const latest = (name: string): Buffer | undefined => {
+    if (!existsSync(backups)) return undefined;
+    for (const dir of readdirSync(backups).sort().reverse()) {
+      const f = path.join(backups, dir, name);
+      if (existsSync(f)) return readFileSync(f);
+    }
+    return undefined;
+  };
+  const saved: string[] = [];
+  for (const name of readdirSync(gameDir).filter((f) => /\.plt$/i.test(f)).sort()) {
+    const data = readFileSync(path.join(gameDir, name));
+    if (data[PILOT_STATUS_AT] === PILOT_KILLED) {
+      console.log(`backup: ${name} skipped, killed in action`);
+      continue;
+    }
+    if (latest(name)?.equals(data)) continue;
+    mkdirSync(path.join(backups, stamp), { recursive: true });
+    copyFileSync(path.join(gameDir, name), path.join(backups, stamp, name));
+    saved.push(name);
+  }
+  if (saved.length) console.log(`backup: ${saved.join(", ")} -> ${path.join(backups, stamp)}`);
 }
 
 function exec(cmd: string, args: string[]): Promise<void> {
