@@ -531,6 +531,13 @@ public class WcRecomp extends GhidraScript {
 			}
 		}
 		println("WcRecomp: driver " + name + ": " + tableEntries + " entry points in its table");
+		int dataSeg = driverDataSegment(virt, rel);
+		if (dataSeg > 0) {
+			List<Long> pointers = driverFarPointers(virt, rel, dataSeg);
+			seeds.addAll(pointers);
+			println("WcRecomp: driver " + name + ": data at " + Integer.toHexString(dataSeg * 16) + ", " + pointers.size() +
+				" far pointers to its code there");
+		}
 		for (Function f : functions) {
 			for (Instruction ins : currentProgram.getListing().getInstructions(f.getBody(), true)) {
 				for (long t : switchTargets(ins)) {
@@ -558,6 +565,9 @@ public class WcRecomp extends GhidraScript {
 			seeds = new ArrayList<>();
 			List<Long> found = callbackTargets(decoded, virt);
 			found.addAll(registerTableTargets(decoded, virt));
+			if (dataSeg > 0) {
+				found.addAll(driverTableTargets(decoded, virt, dataSeg));
+			}
 			for (long t : found) {
 				if (callbacks.add(t)) {
 					seeds.add(t);
@@ -1001,6 +1011,148 @@ public class WcRecomp extends GhidraScript {
 				continue;
 			}
 			targets.add(t);
+		}
+		// The offset and the segment as immediates of neighbouring instructions: "mov bx,117eh; mov si,seg"
+		// (either order, any 16-bit registers) or "push seg; push off", then passed as a callback (section 4
+		// passes one 12 times, 30117e). Most such pairs in the sections point to strings and tables in
+		// segments of their code area, so only a routine's start counts here.
+		int pairs = 0;
+		for (var e : relocs.entrySet()) {
+			long seg = e.getValue(), at = e.getKey();
+			if (!segs.contains(seg)) {
+				continue;
+			}
+			int op = byteAt(at - 1);
+			List<Integer> offs = new ArrayList<>();
+			if (op >= 0xb8 && op <= 0xbf) {
+				int before = byteAt(at - 4), after = byteAt(at + 2);
+				if (before >= 0xb8 && before <= 0xbf) offs.add(wordAt(at - 3));
+				if (after >= 0xb8 && after <= 0xbf) offs.add(wordAt(at + 3));
+			}
+			else if (op == 0x68) {
+				if (byteAt(at + 2) == 0x68) offs.add(wordAt(at + 3));
+			}
+			for (int off : offs) {
+				long t = seg * 16 + off;
+				if (off < 0 || targets.contains(t) || !emitted(t) || !currentProgram.getMemory().contains(linearToAddress(t)) ||
+						recompiled(linearToAddress(t)) || !routineStart(t)) {
+					continue;
+				}
+				int b = byteAt(t);
+				if (b != 0xc3 && b != 0xcb && codeRun(pdis, t - IMAGE_BASE, Integer.MAX_VALUE) < 0) {
+					continue;
+				}
+				targets.add(t);
+				pairs++;
+			}
+		}
+		println("WcRecomp: " + pairs + " far pointers built from two immediates");
+		return targets;
+	}
+
+	private int byteAt(long lin) {
+		try {
+			return getByte(linearToAddress(lin)) & 0xff;
+		}
+		catch (Exception e) {
+			return -1;
+		}
+	}
+
+	private int wordAt(long lin) {
+		int lo = byteAt(lin), hi = byteAt(lin + 1);
+		return lo < 0 || hi < 0 ? -1 : lo | hi << 8;
+	}
+
+	/**
+	 * Whether a routine starts at lin: a frame (push bp; mov bp,sp, or enter n,0), or the code right after a
+	 * return (RET/RETF, perhaps a NOP of padding between): frameless routines and bare "retf" callbacks.
+	 * Never inside a decoded instruction; a decoded instruction before it must be that return.
+	 */
+	private boolean routineStart(long lin) {
+		Instruction in = getInstructionContaining(linearToAddress(lin));
+		if (in != null && in.getAddress().getOffset() != lin) {
+			return false;
+		}
+		int b0 = byteAt(lin), b1 = byteAt(lin + 1), b2 = byteAt(lin + 2), b3 = byteAt(lin + 3);
+		if ((b0 == 0x55 && b1 == 0x8b && b2 == 0xec) || (b0 == 0xc8 && b3 == 0)) {
+			return true;
+		}
+		long r = byteAt(lin - 1) == 0x90 ? lin - 2 : lin - 1;
+		Instruction prev = getInstructionContaining(linearToAddress(r));
+		if (prev != null) {
+			String m = prev.getMnemonicString();
+			return prev.getAddress().getOffset() + prev.getLength() == r + 1 && (m.equals("RET") || m.equals("RETF"));
+		}
+		return byteAt(r) == 0xc3 || byteAt(r) == 0xcb;
+	}
+
+	/**
+	 * (X-Wing's iMUSE) The data segment of a module DOS loaded: the relocated word of "mov r16,seg;
+	 * mov ds,r16". -1 if there is none, or more than one.
+	 */
+	private int driverDataSegment(long virt, List<Integer> rel) {
+		Set<Integer> ds = new HashSet<>();
+		for (int o : rel) {
+			int op = byteAt(virt + o - 1);
+			if (op >= 0xb8 && op <= 0xbf && byteAt(virt + o + 2) == 0x8e && byteAt(virt + o + 3) == (0xd8 | (op - 0xb8))) {
+				ds.add(wordAt(virt + o));
+			}
+		}
+		return ds.size() == 1 ? ds.iterator().next() : -1;
+	}
+
+	private static final Pattern DS_TABLE = Pattern.compile(
+		"^(MOV [A-Z]{2},word ptr|CALL word ptr|JMP word ptr|PUSH word ptr) \\[(BX|SI|DI)( \\+ (SI|DI))?( \\+ 0x([0-9a-f]+))?\\]$");
+
+	/**
+	 * (X-Wing's iMUSE) Tables of near code pointers in a driver's data: where a DS operand [reg + disp] of
+	 * MOV/CALL/JMP/PUSH points (each driver's entry dispatches through "mov ax,[bx+0]"; IMUSE.ENG has command
+	 * tables), the words from there that are routines' starts in the code before the data (zeros skipped),
+	 * when at least two are.
+	 */
+	private List<Long> driverTableTargets(List<Instruction> code, long virt, int ds) {
+		List<Long> targets = new ArrayList<>();
+		Set<Long> tables = new HashSet<>();
+		for (Instruction ins : code) {
+			Matcher m = DS_TABLE.matcher(ins.toString());
+			if (!m.matches()) {
+				continue;
+			}
+			long table = virt + ds * 16L + (m.group(6) == null ? 0 : Long.parseLong(m.group(6), 16));
+			if (!tables.add(table)) {
+				continue;
+			}
+			List<Long> found = new ArrayList<>();
+			for (int i = 0, zeros = 0; i < 64 && zeros < 3; i++) {
+				int w = wordAt(table + 2 * i);
+				if (w == 0) {
+					zeros++;
+					continue;
+				}
+				zeros = 0;
+				if (w < 0x10 || w >= ds * 16 || !routineStart(virt + w)) {
+					break;
+				}
+				found.add(virt + w);
+			}
+			if (found.size() >= 2) {
+				targets.addAll(found);
+			}
+		}
+		return targets;
+	}
+
+	/** (X-Wing's wave drivers) Far pointers to code in a driver's data: a relocated 0 (the code segment). */
+	private List<Long> driverFarPointers(long virt, List<Integer> rel, int ds) {
+		List<Long> targets = new ArrayList<>();
+		for (int o : rel) {
+			if (o >= ds * 16 && wordAt(virt + o) == 0) {
+				int off = wordAt(virt + o - 2);
+				if (off >= 0x10 && off < ds * 16 && routineStart(virt + off)) {
+					targets.add(virt + off);
+				}
+			}
 		}
 		return targets;
 	}
