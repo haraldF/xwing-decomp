@@ -318,7 +318,7 @@ static void press(uint8_t code)
  * once, or only pressed with a + in front (+up) and only released with a - (-up). The mouse:
  * @x.y moves it (320x200), ~x.y by x.y (as captured), lmb/rmb click (+lmb/-lmb hold and release); with WC_MOUSE=1. The
  * joystick: %x.y moves the stick (-100..100 each, 0 centred), %x.y.r twists it too (r likewise,
- * the roll), j1/j2 its buttons (+j1/-j1). */
+ * the roll), j1/j2 its buttons (+j1/-j1), ^n its throttle (0..100 percent; X-Wing's in flight). */
 enum { SCRIPT_MAX = 1024 };
 static struct { uint64_t tick; uint8_t code; char how; int16_t mx, my; } script[SCRIPT_MAX];
 static int script_mx = 160, script_my = 100, script_buttons, script_jx, script_jy, script_jroll, script_jbuttons;
@@ -367,6 +367,13 @@ static void parse_script(const char *s)
 			script[script_len].code = (uint8_t)(int8_t)r;
 			script[script_len].mx = (int16_t)mx;
 			script[script_len++].my = (int16_t)my;
+			s += used + (s[used] == ',');
+			continue;
+		}
+		if (sscanf(n, "^%d", &mx) == 1) { /* the stick's throttle at mx percent */
+			script[script_len].tick = t;
+			script[script_len].how = 't';
+			script[script_len++].mx = (int16_t)mx;
 			s += used + (s[used] == ',');
 			continue;
 		}
@@ -458,6 +465,9 @@ static void poll_keyboard(void)
 		}
 		else if (how == 'r') {
 			pc_mouse_move(mx, my, script_buttons);
+		}
+		else if (how == 't') {
+			pc_throttle(mx * 10);
 		}
 		else if (how == 'j') {
 			script_jx = mx * 10;

@@ -253,7 +253,8 @@ static void mouse(const SDL_Event *e)
 }
 
 /* ---- game controllers and joysticks as joystick A: a gamepad's left stick (or d-pad) and two
- * buttons, a joystick's first two axes and buttons; the right stick's x (or WC_ROLL_AXIS) rolls ---- */
+ * buttons, a joystick's first two axes and buttons; the right stick's x (or WC_ROLL_AXIS) rolls; a flight
+ * stick's throttle sets X-Wing's ---- */
 
 /* The controller's buttons the joystick has: A or the right trigger fires (button 1), B or the
  * left trigger is button 2; a few others are keys. */
@@ -325,6 +326,22 @@ static bool roll_sent;       /* the roll is on in what the game gets */
 
 static void stick_send(SDL_Joystick *j);
 
+/* The throttle (pc_throttle): WC_THROTTLE_AXIS=n, -1 none; by default axis 3 of a stick with 4 or more
+ * (X, Y, twist, throttle, as on Logitech's Extreme 3D Pro), never the roll axis. Pushed forward it
+ * reads -32768: full. */
+static int throttle_axis = -2; /* -2: not read yet, -3: the default */
+
+static int throttle_of(SDL_Joystick *j)
+{
+	if (throttle_axis == -2) {
+		const char *e = getenv("WC_THROTTLE_AXIS");
+		throttle_axis = e && *e ? atoi(e) : -3;
+	}
+	int n = SDL_GetNumJoystickAxes(j), a = throttle_axis == -3 ? (n >= 4 ? 3 : -1) : throttle_axis;
+	if (a < 0 || a >= n || a == roll_axis) return -1;
+	return (32767 - SDL_GetJoystickAxis(j, a)) * 1000 / 65535;
+}
+
 /* From the event loop: the roll's waits end without an event. */
 static void stick_tick(void)
 {
@@ -349,7 +366,9 @@ static void joystick(const SDL_Event *e)
 		if (j) {
 			fprintf(stderr, "wc: joystick \"%s\" (%d axes", SDL_GetJoystickName(j), SDL_GetNumJoystickAxes(j));
 			if (roll_axis >= 0 && roll_axis < SDL_GetNumJoystickAxes(j)) fprintf(stderr, ", axis %d rolls", roll_axis);
+			if (throttle_of(j) >= 0) fprintf(stderr, ", axis %d the throttle", throttle_axis == -3 ? 3 : throttle_axis);
 			fprintf(stderr, ")\n");
+			pc_throttle(throttle_of(j));
 		}
 		roll_centred = false;
 		return;
@@ -366,6 +385,7 @@ static void joystick(const SDL_Event *e)
 		button2_until_ns = 0;
 		roll_sent = false;
 		pc_joystick(0, 0, 0, 0);
+		pc_throttle(-1);
 		return;
 	}
 	if (e->type == SDL_EVENT_JOYSTICK_BUTTON_DOWN || e->type == SDL_EVENT_JOYSTICK_BUTTON_UP) {
@@ -407,14 +427,15 @@ static void stick_send(SDL_Joystick *j)
 		if (now < button2_until_ns) buttons |= 2; /* a short tap: no targeting */
 		else button2_until_ns = 0;
 	}
-	int y = dead_zone(SDL_GetJoystickAxis(j, 1), 100);
-	static int log = -1, last[4] = { 0, 0, 0, 0 };
+	int y = dead_zone(SDL_GetJoystickAxis(j, 1), 100), throttle = throttle_of(j);
+	static int log = -1, last[5] = { 0, 0, 0, 0, 0 };
 	if (log < 0) log = getenv("WC_STICK_LOG") != NULL;
-	if (log && (x != last[0] || y != last[1] || buttons != last[2] || hat != last[3])) { /* what the game gets */
-		fprintf(stderr, "wc: stick %8.3f s: x %5d y %5d buttons %d hat %x\n", SDL_GetTicksNS() / 1e9, x, y, buttons, hat);
-		last[0] = x, last[1] = y, last[2] = buttons, last[3] = hat;
+	if (log && (x != last[0] || y != last[1] || buttons != last[2] || hat != last[3] || throttle != last[4])) { /* what the game gets */
+		fprintf(stderr, "wc: stick %8.3f s: x %5d y %5d buttons %d hat %x throttle %d\n", SDL_GetTicksNS() / 1e9, x, y, buttons, hat, throttle);
+		last[0] = x, last[1] = y, last[2] = buttons, last[3] = hat, last[4] = throttle;
 	}
 	pc_joystick(x, y, roll, buttons);
+	pc_throttle(throttle);
 }
 
 /* ---- sound: the emulation's samples into an SDL audio stream (it converts the rate) ---- */

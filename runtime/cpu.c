@@ -106,6 +106,11 @@ static const struct wc_section *section_at(uint32_t linear)
 	return NULL;
 }
 
+int wc_section_loaded(uint32_t index)
+{
+	return index < wc_section_record_count && (M[(uint32_t)(wc_section_records + wc_reloc * 16) + index * 18 + 7] & 2);
+}
+
 /* The section whose virtual code addresses hold code, if any. */
 static const struct wc_section *section_code(uint32_t code)
 {

@@ -240,7 +240,9 @@ void mouse_int(uint32_t at)
 		max_y = (int16_t)(cx < dx ? dx : cx);
 		y = clamp(y, min_y, max_y);
 		break;
-	case 0x0b: { /* motion counters */
+	case 0x0b: { /* motion counters (X-Wing: once a frame in flight) */
+		void joystick_throttle(void);
+		joystick_throttle();
 		struct timespec ts;
 		clock_gettime(CLOCK_MONOTONIC, &ts);
 		atomic_store(&motion_read_ns, (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec);

@@ -96,3 +96,41 @@ void joystick_roll(uint16_t var)
 	int rate = r > 0 ? (r * 9 + 999) / 1000 : -((-r * 9 + 999) / 1000);
 	mwr(lin(rd(R_DS, 2), var), 2, (uint16_t)rate);
 }
+
+/* X-Wing's throttle from a flight stick's throttle axis (pc_throttle, 0..1000; -1: none). In flight
+ * (section 22, BFLIGHT.OVL's root) the player's craft is at DGROUP:[BFAEh]; its engines' throttles are
+ * the words at +7Ch, one per engine (DGROUP:[BFB6h] of them), 0 (stop) to FFFFh (full): the keys \, [, ]
+ * and Backspace write 0, 5555h, AAAAh, FFFFh there (section 22, 2ac1:0eec and on), - and = take from and
+ * add to them (2c1b:047a). Called once a frame in flight (the mouse's motion counters, mouse.c): the axis
+ * sets the throttle during a flight's first second (a new flight, or back from a pause) and whenever it
+ * moves; the keys work in between. */
+enum { FLIGHT_SECTION = 22, DGROUP = 0x3f1c, PLAYER_CRAFT = 0xbfae, ENGINES = 0xbfb6, THROTTLES = 0x7c,
+	NEW_FLIGHT_TICKS = 300 /* ~1 s of the 291 Hz timer */, THROTTLE_MOVED = 8 };
+
+static _Atomic int throttle_level = -1;
+
+void pc_throttle(int level)
+{
+	atomic_store(&throttle_level, level < 0 ? -1 : level > 1000 ? 1000 : level);
+}
+
+uint64_t pc_ticks(void);
+
+void joystick_throttle(void)
+{
+	static int applied = -1;
+	static uint64_t last_frame, flight_from;
+	int t = atomic_load(&throttle_level);
+	if (t < 0 || !wc_section_loaded(FLIGHT_SECTION)) return;
+	uint32_t ds = (uint32_t)(wc_reloc + 0x1000 + DGROUP) * 16;
+	uint16_t craft = (uint16_t)mrd(ds + PLAYER_CRAFT, 2);
+	uint8_t engines = M[ds + ENGINES];
+	if (!craft || !engines || engines > 4) return;
+	uint64_t now = pc_ticks();
+	if (now - last_frame > NEW_FLIGHT_TICKS) flight_from = now;
+	last_frame = now;
+	if (now - flight_from > NEW_FLIGHT_TICKS && abs(t - applied) < THROTTLE_MOVED) return;
+	if (wc_trace && t != applied) fprintf(stderr, "wc: throttle %d/1000 on %u engines\n", t, engines);
+	applied = t;
+	for (unsigned i = 0; i < engines; i++) mwr(ds + craft + THROTTLES + 2 * i, 2, (uint16_t)(t * 0xffff / 1000));
+}

@@ -82,6 +82,9 @@ struct wc_section {
 	uint32_t dyn_lo, dyn_hi;            /* code it generates at runtime (dyncode.c), as code addresses */
 };
 
+/* Whether the overlay manager has the section with that index in its table loaded now. */
+int wc_section_loaded(uint32_t index);
+
 /* Code address (of the generated code) for a runtime linear address reached with the current CS,
  * and the reverse for an instruction of the code running now. */
 uint32_t code_addr(uint64_t linear);

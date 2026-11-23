@@ -290,7 +290,16 @@ saves. Everything under `out/` is generated and ignored.
   X-Wing reads the BIOS buffer, where the BIOS stored Shift+F9 as plain F9: Shift/Ctrl/Alt+F1-F10 now get
   their own codes (54h-5Dh, 5Eh-67h, 68h-71h) as on a PC. Checked headless (WC_KEYS `+shift`): F9
   "lasers recharging at increased rate", Shift+F10 "transferring partial power from lasers to shields".
-  `WC_STICK_LOG=1` prints what the host's stick gives the game (x, y, buttons, hat) at each change.
+  `WC_STICK_LOG=1` prints what the host's stick gives the game (x, y, buttons, hat, throttle) at each change.
+- X-Wing has no throttle axis of its own (only the keys). The player's craft is at DGROUP:[BFAEh] in
+  flight (7046h); its engines' throttles are words at +7Ch, one per engine (DGROUP:[BFB6h], 4 in the
+  X-wing), 0 to FFFFh: \ [ ] Backspace write 0/5555h/AAAAh/FFFFh (section 22, 2ac1:0eec and on, then the
+  message 51h-54h in [CE28h]), - and = subtract/add (2c1b:047a); +8Ch is derived from it each frame, the
+  speed in percent is at DGROUP:E3B0h. Found by diffing WC_DUMPs after each key. joystick.c writes the
+  stick's throttle axis there once a frame (from INT 33h AX=0Bh, section 22 loaded): during a flight's
+  first ~300 ticks and whenever the lever moves, so the keys still work in between. The axis: 3 on a
+  stick with 4 or more (X, Y, twist, slider: the user's Logitech Extreme 3D Pro reads -32768 pushed
+  forward), WC_THROTTLE_AXIS=n otherwise; WC_KEYS `^n` sets it to n percent.
 
 ## Mouse (runtime/mouse.c, host_sdl.c)
 
