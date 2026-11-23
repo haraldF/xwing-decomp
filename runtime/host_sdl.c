@@ -56,7 +56,7 @@ int host_open(void)
 		return 0;
 	}
 	SDL_UpdateJoysticks(); /* the devices there now, before the game asks (host_has_joystick) */
-	if (!SDL_CreateWindowAndRenderer("Wing Commander", 960, 720, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY,
+	if (!SDL_CreateWindowAndRenderer("X-Wing", 960, 720, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY,
 		    &window, &renderer)) {
 		fprintf(stderr, "wc: no window (%s); running headless\n", SDL_GetError());
 		SDL_Quit();
@@ -114,9 +114,9 @@ static void show_speed(void)
 {
 	char title[120];
 	uint64_t c = pc_cycles(0);
-	if (c) snprintf(title, sizeof title, "Wing Commander \xe2\x80\x94 %llu cycles/ms, %llu fps in flight, mouse \xc3\x97%.2g",
+	if (c) snprintf(title, sizeof title, "X-Wing \xe2\x80\x94 %llu cycles/ms, %llu fps in flight, mouse \xc3\x97%.2g",
 		(unsigned long long)c, (unsigned long long)pc_flight_fps(0), mouse_speed);
-	else snprintf(title, sizeof title, "Wing Commander \xe2\x80\x94 max speed, mouse \xc3\x97%.2g", mouse_speed);
+	else snprintf(title, sizeof title, "X-Wing \xe2\x80\x94 max speed, mouse \xc3\x97%.2g", mouse_speed);
 	if (wc_net_on) {
 		char named[300];
 		snprintf(named, sizeof named, "%s - %s", wc_net_join ? "Wingman" : "Commander", title);
