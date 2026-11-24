@@ -480,21 +480,17 @@ const PILOT_KILLED = 2;
 
 /**
  * play: before each start, copies the game folder's pilots (*.PLT) into backups/<date-time>/ next to it,
- * except those killed in action and those unchanged since their last backup.
+ * except those killed in action and those identical to a backup already there (a pilot revived from a
+ * backup is the same file again).
  */
 function backupPilots(): void {
   const backups = path.join(gameDir, "..", "backups");
   const now = new Date(), two = (n: number) => String(n).padStart(2, "0");
   const stamp = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}-` +
     `${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`; // local time
-  const latest = (name: string): Buffer | undefined => {
-    if (!existsSync(backups)) return undefined;
-    for (const dir of readdirSync(backups).sort().reverse()) {
-      const f = path.join(backups, dir, name);
-      if (existsSync(f)) return readFileSync(f);
-    }
-    return undefined;
-  };
+  const dirs = existsSync(backups) ? readdirSync(backups) : [];
+  const backedUp = (name: string, data: Buffer): boolean =>
+    dirs.some((dir) => { const f = path.join(backups, dir, name); return existsSync(f) && readFileSync(f).equals(data); });
   const saved: string[] = [];
   for (const name of readdirSync(gameDir).filter((f) => /\.plt$/i.test(f)).sort()) {
     const data = readFileSync(path.join(gameDir, name));
@@ -502,7 +498,7 @@ function backupPilots(): void {
       console.log(`backup: ${name} skipped, killed in action`);
       continue;
     }
-    if (latest(name)?.equals(data)) continue;
+    if (backedUp(name, data)) continue;
     mkdirSync(path.join(backups, stamp), { recursive: true });
     copyFileSync(path.join(gameDir, name), path.join(backups, stamp, name));
     saved.push(name);
