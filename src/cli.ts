@@ -20,7 +20,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, read
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { findGhidra, runHeadless } from "./ghidra.ts";
-import { hex, lineage, parseXwing, sectionExe, VIRT_BASE, VIRT_STRIDE, type XwingProgram } from "./xwing.ts";
+import { hex, lineage, parseXwing, sectionCode, sectionExe, VIRT_BASE, VIRT_STRIDE, type XwingProgram } from "./xwing.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const { positionals, values } = parseArgs({
@@ -84,6 +84,8 @@ interface Manifest {
 interface SectionInfo {
   index: number; number: number; file: string; seg: number; paras: number; parent: number; virt: number;
   thunks: { seg: number; off: number; targetSeg: number; targetOff: number }[];
+  /** code of this section that its descendants call or jump to directly (CALLF/JMPF, relocated segment) */
+  calls: { targetSeg: number; targetOff: number }[];
 }
 
 const readOverlay = (name: string): Buffer => readFileSync(path.join(gameDir, name));
@@ -124,7 +126,22 @@ function doPrepare(): XwingProgram {
   const infos: SectionInfo[] = p.sections.map((s) => ({
     index: s.index, number: s.number, file: s.file, seg: s.seg, paras: s.paras, parent: s.parent, virt: s.virt,
     thunks: p.thunks.filter((t) => t.section === s.index).map((t) => ({ seg: t.seg, off: t.off, targetSeg: t.targetSeg, targetOff: t.targetOff })),
+    calls: [],
   }));
+  // a section's direct far calls and jumps into an ancestor: the ancestor's own analysis never sees them
+  // (798929, a routine of section 22 that only section 23 calls, behind a flag, stopped play)
+  for (const c of p.sections) {
+    const code = sectionCode(c, readOverlay);
+    const ancestors = lineage(p, c).slice(0, -1);
+    for (const r of c.relocs) {
+      const at = r.seg * 16 + r.off - c.seg * 16; // the segment word of `9A/EA off seg`
+      if (at < 3 || (code[at - 3] !== 0x9a && code[at - 3] !== 0xea)) continue;
+      const targetSeg = code.readUInt16LE(at), targetOff = code.readUInt16LE(at - 2), lin = targetSeg * 16 + targetOff;
+      const a = ancestors.find((x) => lin >= x.seg * 16 && lin < (x.seg + x.paras) * 16);
+      const calls = a && infos[a.index]!.calls;
+      if (calls && !calls.some((t) => t.targetSeg * 16 + t.targetOff === lin)) calls.push({ targetSeg, targetOff });
+    }
+  }
   const resident = codeSegments(0, p.residentEnd, p.mz.relocs, p.mz.image, [0, h.cs]);
   const base = {
     source: exePath,

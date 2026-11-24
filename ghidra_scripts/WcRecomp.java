@@ -270,6 +270,13 @@ public class WcRecomp extends GhidraScript {
 				JsonObject t = e.getAsJsonObject();
 				seeds.add((load + t.get("targetSeg").getAsInt()) * 16L + t.get("targetOff").getAsInt());
 			}
+			// (X-Wing) its code that descendant sections far-call or jump to directly (cli.ts)
+			if (sec.has("calls")) {
+				for (JsonElement e : sec.getAsJsonArray("calls")) {
+					JsonObject t = e.getAsJsonObject();
+					seeds.add((load + t.get("targetSeg").getAsInt()) * 16L + t.get("targetOff").getAsInt());
+				}
+			}
 		}
 		if (args.length > 2 && Files.exists(Path.of(args[2]))) {
 			for (String line : Files.readAllLines(Path.of(args[2]))) {

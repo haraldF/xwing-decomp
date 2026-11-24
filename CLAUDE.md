@@ -103,6 +103,11 @@ saves. Everything under `out/` is generated and ignored.
   (cli.ts `instructionAround`); none of the 319 entries was one. The cause of 60808 isn't known yet.
   `play` keeps every start's stderr in out/play.log and, on a failure, the memory in out/play-dump.bin
   (WC_DUMP, unless set).
+- A section's code that only its descendants reach, by a direct CALLF/JMPF (relocated segment word): each
+  section is analysed alone, so its own program never saw it. `play` stopped at 798929 (section 22, a
+  routine after data that section 23 calls when DGROUP:5F4F is set); 201002 and 20edc0 (section 0, from
+  sections 19 and 4) were the same. cli.ts `doPrepare` lists such targets in each section's manifest
+  (`calls`, 357 of them) and WcRecomp seeds them like thunk targets; all three are found without entries.
 - Code found up front instead of in play (WcRecomp): every overlay thunk's target (the resident program);
   far pointers whose relocated segment names one of the program's own code segments (`farPointerTargets`);
   and wc-decomp's sweep over undecoded stretches, now for every program. Both seed only bytes that decode
