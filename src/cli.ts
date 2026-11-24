@@ -356,15 +356,24 @@ async function main(): Promise<void> {
 async function discover(play: boolean): Promise<void> {
   // play: in the window, without a time limit, at the normal speed; the game starts again after each recompile
   mkdirSync(capturesDir, { recursive: true });
+  // play: what each start printed goes to out/play.log too (the terminal's copy scrolls away), and a
+  // failure saves the memory to out/play-dump.bin (WC_DUMP), for finding out afterwards what happened
+  const playLog = path.join(out, "play.log");
+  if (play) writeFileSync(playLog, "");
   for (let round = 1; round <= 50; round++) {
     if (play) backupPilots();
-    const env = play ? { ...process.env, WC_LOADED_DIR: capturesDir }
+    const env = play ? { WC_DUMP: path.join(out, "play-dump.bin"), ...process.env, WC_LOADED_DIR: capturesDir }
       : { ...process.env, WC_LOADED_DIR: capturesDir, WC_HEADLESS: "1" };
+    const started = new Date();
     const res = spawnSync(bin, [gameDir, ...positionals.slice(1)], {
       encoding: "utf8", timeout: play ? undefined : Number(values.seconds) * 1000, env,
       stdio: ["inherit", play ? "inherit" : "pipe", "pipe"], maxBuffer: 1 << 28,
     });
-    if (play) process.stderr.write(res.stderr ?? "");
+    if (play) {
+      process.stderr.write(res.stderr ?? "");
+      appendFileSync(playLog, `== round ${round}, started ${started.toLocaleString()}, exit ${res.status ?? res.signal}\n` +
+        (res.stderr ?? ""));
+    }
     const loaded = /wc: call into code loaded at runtime at ([0-9a-f]{4}):([0-9a-f]{4})/.exec(res.stderr ?? "");
     const capture = /wc: saved loaded code to (.+)/.exec(res.stderr ?? "")?.[1];
     if (res.status === 5 && loaded && capture && parseInt(loaded[1]!, 16) < 0x50) {
@@ -431,10 +440,38 @@ async function discover(play: boolean): Promise<void> {
       break;
     }
     const target = targetOf(parseInt(missing, 16));
+    const inside = instructionAround(target, parseInt(missing, 16));
+    if (inside) {
+      // not code: a return or jump one or more bytes into an instruction recompiled already (IMUSE.ENG's
+      // 60808, one byte past a call's return address, decoded as nonsense when it was added as an entry)
+      console.log(`round ${round}: missing code at ${missing} (${targetName(target)}) is inside the instruction at ` +
+        `${hex(inside.start)} (${inside.length} bytes): a broken return or jump, not adding it:`);
+      console.log((res.stderr ?? "").split("\n").slice(-12).join("\n"));
+      if (play) console.log(`The run's output is in ${playLog}, its memory in ${path.join(out, "play-dump.bin")}.`);
+      break;
+    }
     console.log(`round ${round}: missing code at ${missing} (${targetName(target)}), adding it as an entry point`);
     appendFileSync(entriesFile, `${missing}\n`);
     await doRecomp([target]);
   }
+}
+
+/**
+ * The recompiled instruction that holds addr past its first byte, if any: WcRecomp's instructions*.txt of the
+ * program addr belongs to ("start length" a line, start in entries.txt's addresses).
+ */
+function instructionAround(t: Target, addr: number): { start: number; length: number } | undefined {
+  const name = t.kind === "main" ? "instructions.txt"
+    : t.kind === "section" ? `instructions_${sectionName(t.index).toLowerCase()}.txt` : `instructions_${t.driver.name}.txt`;
+  const file = path.join(recompDir, name);
+  if (!existsSync(file)) return undefined;
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    const [s, l] = line.split(" ");
+    if (!l) continue;
+    const start = parseInt(s!, 16), length = Number(l);
+    if (start < addr && addr < start + length) return { start, length };
+  }
+  return undefined;
 }
 
 /** a pilot file's status (checked headless in the registration): 0 alive, 1 captured, 2 killed */

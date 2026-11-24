@@ -397,6 +397,7 @@ public class WcRecomp extends GhidraScript {
 		TreeSet<Long> missing = new TreeSet<>(hooks);
 		missing.removeAll(hooked);
 		writeSummary(out.resolve("summary.json"), functions.size(), fragments.size(), owner.size(), missing);
+		writeInstructions(out.resolve("instructions.txt"), 0, Long.MAX_VALUE, 0);
 	}
 
 	/** What cli.ts checks afterwards (a script's failure doesn't fail analyzeHeadless): written last.
@@ -406,6 +407,18 @@ public class WcRecomp extends GhidraScript {
 		Files.writeString(file, String.format("{ \"functions\": %d, \"fragments\": %d, \"instructions\": %d, " +
 			"\"unhandled\": %d, \"missingHooks\": [%s] }\n", functions, fragments, instructions, unhandled,
 			String.join(", ", missingHooks.stream().map(a -> "\"" + Long.toHexString(a) + "\"").toList())));
+	}
+
+	/**
+	 * The emitted instructions, "start length" a line, start in entries.txt's addresses (link address + bias):
+	 * discover refuses missing code inside one of them, a broken return address rather than code.
+	 */
+	private void writeInstructions(Path file, long lo, long hi, long bias) throws Exception {
+		StringBuilder s = new StringBuilder();
+		for (var e : codeBytes.subMap(lo, hi).entrySet()) {
+			s.append(Long.toHexString(e.getKey() + bias)).append(' ').append(e.getValue()).append('\n');
+		}
+		writeIfChanged(file, s.toString());
 	}
 
 	private String secName() {
@@ -452,6 +465,7 @@ public class WcRecomp extends GhidraScript {
 			section, functions, fragments, owner.size(), csFixes, nearWrapFixes, overrideFixes, relocConstants, callNextFixes, unhandled));
 		println("WcRecomp: " + addr32Fixes + " 32-bit addresses given their segment");
 		writeSummary(out.resolve("summary_" + secName() + ".json"), functions, fragments, owner.size(), Set.of());
+		writeInstructions(out.resolve("instructions_" + secName() + ".txt"), secLo, secHi, secVirt - secLo);
 	}
 
 	/** Code addresses in the section (0x..., F_..., L_..., P_... with 5 hex digits) moved to its virtual
@@ -638,6 +652,7 @@ public class WcRecomp extends GhidraScript {
 		println(String.format("WcRecomp: driver %s: %d functions + %d fragments, %d instructions in %d byte ranges; " +
 			"%d unhandled p-code ops", name, functions.size(), fragments.size(), owner.size(), merged.size(), unhandled));
 		writeSummary(out.resolve("summary_" + name + ".json"), functions.size(), fragments.size(), owner.size(), Set.of());
+		writeInstructions(out.resolve("instructions_" + name + ".txt"), virt, virt + 0x10000, 0);
 	}
 
 	/** Unchanged files keep their timestamps, so the C build only recompiles what changed. */

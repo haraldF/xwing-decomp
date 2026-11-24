@@ -95,6 +95,14 @@ saves. Everything under `out/` is generated and ignored.
   by its segment), so `discover`/`play` regenerate only that one (cli.ts `targetOf`, ~3 s) and rebuild;
   `recomp 2104f8 ...` does the same by hand, plain `recomp` regenerates everything (~45 s). A worker pool
   running all Ghidra programs at once saved only ~25%, the JVM start dominates.
+- Missing code inside an instruction already recompiled is a broken return or jump, not code: `play` once
+  stopped at 60808, IMUSE.ENG's 0808h, one byte past the return address of `call 0c50` at 0804h (its
+  command 8, start a sound), right after the first won Tour of Duty mission; added as an entry, it decoded
+  as nonsense (`les cx,[76ff]`). WcRecomp writes each program's emitted instructions (`instructions*.txt`
+  in out/recomp/, "start length" in entries.txt's addresses) and discover/play refuse such addresses
+  (cli.ts `instructionAround`); none of the 319 entries was one. The cause of 60808 isn't known yet.
+  `play` keeps every start's stderr in out/play.log and, on a failure, the memory in out/play-dump.bin
+  (WC_DUMP, unless set).
 - Code found up front instead of in play (WcRecomp): every overlay thunk's target (the resident program);
   far pointers whose relocated segment names one of the program's own code segments (`farPointerTargets`);
   and wc-decomp's sweep over undecoded stretches, now for every program. Both seed only bytes that decode
