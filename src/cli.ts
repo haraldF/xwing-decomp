@@ -493,27 +493,37 @@ function instructionAround(t: Target, addr: number): { start: number; length: nu
 
 /** a pilot file's status (checked headless in the registration): 0 alive, 1 captured, 2 killed */
 const PILOT_STATUS_AT = 2;
-const PILOT_KILLED = 2;
+const PILOT_ALIVE = 0, PILOT_CAPTURED = 1, PILOT_KILLED = 2;
 
 /**
- * play: before each start, copies the game folder's pilots (*.PLT) into backups/<date-time>/ next to it,
- * except those killed in action and those identical to a backup already there (a pilot revived from a
- * backup is the same file again).
+ * play: before each start, revives the game folder's pilots killed or captured in action (the newest
+ * backup in which they are alive goes back: the fatal flight never happened), then copies the pilots
+ * (*.PLT) into backups/<date-time>/ next to it, except those identical to a backup already there (a pilot
+ * revived from a backup is the same file again).
  */
 function backupPilots(): void {
   const backups = path.join(gameDir, "..", "backups");
   const now = new Date(), two = (n: number) => String(n).padStart(2, "0");
   const stamp = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}-` +
     `${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`; // local time
-  const dirs = existsSync(backups) ? readdirSync(backups) : [];
+  const dirs = existsSync(backups) ? readdirSync(backups).sort().reverse() : []; // newest first
   const backedUp = (name: string, data: Buffer): boolean =>
     dirs.some((dir) => { const f = path.join(backups, dir, name); return existsSync(f) && readFileSync(f).equals(data); });
   const saved: string[] = [];
   for (const name of readdirSync(gameDir).filter((f) => /\.plt$/i.test(f)).sort()) {
-    const data = readFileSync(path.join(gameDir, name));
-    if (data[PILOT_STATUS_AT] === PILOT_KILLED) {
-      console.log(`backup: ${name} skipped, killed in action`);
-      continue;
+    let data = readFileSync(path.join(gameDir, name));
+    const status = data[PILOT_STATUS_AT];
+    if (status !== PILOT_ALIVE) {
+      const what = status === PILOT_KILLED ? "killed" : status === PILOT_CAPTURED ? "captured" : `status ${status}`;
+      const alive = dirs.map((dir) => path.join(backups, dir, name))
+        .find((f) => existsSync(f) && readFileSync(f)[PILOT_STATUS_AT] === PILOT_ALIVE);
+      if (!alive) {
+        console.log(`backup: ${name} is ${what} and has no backup alive, left as it is`);
+        continue;
+      }
+      copyFileSync(alive, path.join(gameDir, name));
+      console.log(`backup: ${name} was ${what}, revived from ${alive}`);
+      data = readFileSync(path.join(gameDir, name));
     }
     if (backedUp(name, data)) continue;
     mkdirSync(path.join(backups, stamp), { recursive: true });

@@ -334,10 +334,11 @@ saves. Everything under `out/` is generated and ignored.
 - Pilot files (`*.PLT`, 1706 bytes): byte 2 is the status, 0 alive, 1 captured, 2 killed ("(Captured)",
   "(Killed)" in the registration; 3 showed the next string, "register.lfd"). Checked headless by
   setting it in copies of a pilot. `play` backs the pilots up before each start (cli.ts `backupPilots`,
-  into `backups/<local date-time>/` beside the game folder), skipping killed ones and any identical to a
-  backup already there (a pilot revived from a backup). Reviving: copy the pilot's latest backup that is
-  alive back (the top aces' killed files differed from it only in the status and byte 1704, +1; NEMESIS's
-  also in that last flight's results).
+  into `backups/<local date-time>/` beside the game folder), skipping any identical to a backup already
+  there. Before that it revives every pilot killed or captured: the newest backup in which it is alive goes
+  back (the user's wish; the top aces' killed files differed from it only in the status and byte 1704, +1;
+  NEMESIS's also in that last flight's results). So a pilot comes back at the next start of `play`, not
+  while the game runs.
   The user wants no copies of the killed files kept and no duplicate backups.
 - Never rewrite entries.txt or drivers.txt by opening them for writing before reading them (that wiped
   them once and discover renumbered the drivers).
