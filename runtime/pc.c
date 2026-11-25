@@ -246,10 +246,12 @@ static uint8_t key_named(const char *n)
 }
 
 /* The keys a flight stick's buttons press, by the numbers printed on them (from 1): 3 F9, 4 F10,
- * 5 Shift+F9, 6 Shift+F10 (the user's choice); WC_STICK_KEYS=11:tab,4:none,7:shift+f1 changes them.
- * Buttons 1 and 2 are the joystick's own. A key with SHIFTED is pressed with the left Shift. */
+ * 5 Shift+F9, 6 Shift+F10, 11 T (next target), 12 Y (previous target) (the user's choice);
+ * WC_STICK_KEYS=7:tab,4:none,8:shift+f1 changes them. Buttons 1 and 2 are the joystick's own. A key with
+ * SHIFTED is pressed with the left Shift. */
 enum { SHIFTED = 0x100 };
-static uint16_t stick_keys[33] = { [3] = 0x43, [4] = 0x44, [5] = SHIFTED | 0x43, [6] = SHIFTED | 0x44 };
+static uint16_t stick_keys[33] = { [3] = 0x43, [4] = 0x44, [5] = SHIFTED | 0x43, [6] = SHIFTED | 0x44,
+	[11] = 0x14, [12] = 0x15 };
 
 static void parse_stick_keys(const char *s)
 {
