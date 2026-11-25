@@ -246,12 +246,13 @@ static uint8_t key_named(const char *n)
 }
 
 /* The keys a flight stick's buttons press, by the numbers printed on them (from 1): 3 F9, 4 F10,
- * 5 Shift+F9, 6 Shift+F10, 11 T (next target), 12 Y (previous target) (the user's choice);
- * WC_STICK_KEYS=7:tab,4:none,8:shift+f1 changes them. Buttons 1 and 2 are the joystick's own. A key with
- * SHIFTED is pressed with the left Shift. */
-enum { SHIFTED = 0x100 };
+ * 5 Shift+F9, 6 Shift+F10, 9 even shields, 11 T (next target), 12 Y (previous target) (the user's
+ * choice); WC_STICK_KEYS=7:tab,4:none,8:shift+f1,10:shields changes them. Buttons 1 and 2 are the
+ * joystick's own. A key with SHIFTED is pressed with the left Shift. SHIELDS (no key's scan code) presses
+ * S until X-Wing's shields are even again (joystick_shield_taps). */
+enum { SHIFTED = 0x100, SHIELDS = 0x7f, S_KEY = 0x1f };
 static uint16_t stick_keys[33] = { [3] = 0x43, [4] = 0x44, [5] = SHIFTED | 0x43, [6] = SHIFTED | 0x44,
-	[11] = 0x14, [12] = 0x15 };
+	[9] = SHIELDS, [11] = 0x14, [12] = 0x15 };
 
 static void parse_stick_keys(const char *s)
 {
@@ -263,7 +264,8 @@ static void parse_stick_keys(const char *s)
 			exit(1);
 		}
 		int shift = !strncmp(name, "shift+", 6);
-		uint16_t code = strcmp(name, "none") ? key_named(name + (shift ? 6 : 0)) : 0;
+		uint16_t code = !strcmp(name, "shields") ? SHIELDS
+			: strcmp(name, "none") ? key_named(name + (shift ? 6 : 0)) : 0;
 		if (code && shift) code |= SHIFTED;
 		if (!code && strcmp(name, "none")) {
 			fprintf(stderr, "wc: unknown key \"%s\" in WC_STICK_KEYS\n", name);
@@ -285,6 +287,10 @@ void pc_stick_button(unsigned button, int down)
 {
 	uint16_t k = button + 1 < sizeof stick_keys / sizeof *stick_keys ? stick_keys[button + 1] : 0;
 	if (!k) return;
+	if (k == SHIELDS) { /* worked out on the emulation thread, which owns the game's memory */
+		if (down) pc_key(SHIELDS);
+		return;
+	}
 	if (down) {
 		if (k & SHIFTED) pc_key(0x2a);
 		pc_key((uint8_t)k);
@@ -320,7 +326,8 @@ static void press(uint8_t code)
  * once, or only pressed with a + in front (+up) and only released with a - (-up). The mouse:
  * @x.y moves it (320x200), ~x.y by x.y (as captured), lmb/rmb click (+lmb/-lmb hold and release); with WC_MOUSE=1. The
  * joystick: %x.y moves the stick (-100..100 each, 0 centred), %x.y.r twists it too (r likewise,
- * the roll), j1/j2 its buttons (+j1/-j1), ^n its throttle (0..100 percent; X-Wing's in flight). */
+ * the roll), j1/j2 its buttons (+j1/-j1), ^n its throttle (0..100 percent; X-Wing's in flight), b3..b32
+ * a flight stick's other buttons as the window has them (their keys, WC_STICK_KEYS; +b9/-b9). */
 enum { SCRIPT_MAX = 1024 };
 static struct { uint64_t tick; uint8_t code; char how; int16_t mx, my; } script[SCRIPT_MAX];
 static int script_mx = 160, script_my = 100, script_buttons, script_jx, script_jy, script_jroll, script_jbuttons;
@@ -384,6 +391,15 @@ static void parse_script(const char *s)
 			script[script_len].how = how ? how : 'c';
 			script[script_len].mx = -2;
 			script[script_len++].code = n[1] == '1' ? 1 : 2;
+			s += used + (s[used] == ',');
+			continue;
+		}
+		int b;
+		if (sscanf(n, "b%d", &b) == 1 && b >= 1 && b <= 32 && n[1]) { /* a flight stick's button b (as a host's) */
+			script[script_len].tick = t;
+			script[script_len].how = how ? how : 'c';
+			script[script_len].mx = -3;
+			script[script_len++].code = (uint8_t)b;
 			s += used + (s[used] == ',');
 			continue;
 		}
@@ -482,6 +498,10 @@ static void poll_keyboard(void)
 			if (how == '-') pc_joystick(script_jx, script_jy, script_jroll, script_jbuttons &= ~code);
 			if (how == 'c') script_jrelease = ticks + 6;
 		}
+		else if (mx == -3) { /* a flight stick's button, as the window sends it (its key, WC_STICK_KEYS) */
+			if (how != '-') pc_stick_button(code - 1u, 1);
+			if (how != '+') pc_stick_button(code - 1u, 0);
+		}
 		else if (mx == -1) { /* mouse button: click, or + press / - release */
 			if (how != '-') pc_mouse(script_mx, script_my, script_buttons |= code);
 			if (how != '+') pc_mouse(script_mx, script_my, script_buttons &= ~code);
@@ -505,9 +525,24 @@ static void poll_keyboard(void)
 		key_out(script_held);
 		script_repeat_ns += 92000000u;
 	}
+	/* the shield button's S taps, one at a time, each released MIN_KEY_NS after it went down */
+	static int shield_taps, shield_down;
+	static uint64_t shield_tap_ns;
+	if (shield_taps && pc_now_ns() >= shield_tap_ns) {
+		key_out(shield_down ? S_KEY | 0x80 : S_KEY);
+		if (shield_down) shield_taps--;
+		shield_down = !shield_down;
+		shield_tap_ns = pc_now_ns() + MIN_KEY_NS;
+	}
 	uint32_t head = atomic_load_explicit(&host_keys_head, memory_order_relaxed);
 	while (head != atomic_load_explicit(&host_keys_tail, memory_order_acquire)) {
 		uint8_t code = host_keys[head % sizeof host_keys];
+		if (code == SHIELDS) {
+			int joystick_shield_taps(void);
+			if (!shield_taps) shield_taps = joystick_shield_taps(); /* not again while it is still pressing */
+			head++;
+			continue;
+		}
 		uint64_t now = pc_now_ns();
 		if (!(code & 0x80)) key_down_ns[code] = now;
 		else if (now - key_down_ns[code & 0x7f] < MIN_KEY_NS) break; /* later keys wait behind it */

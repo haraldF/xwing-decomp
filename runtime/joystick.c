@@ -134,3 +134,20 @@ void joystick_throttle(void)
 	applied = t;
 	for (unsigned i = 0; i < engines; i++) mwr(ds + craft + THROTTLES + 2 * i, 2, (uint16_t)(t * 0xffff / 1000));
 }
+
+/* How many presses of S (X-Wing's shield key) make the shields even: it cycles the player's craft+BBh,
+ * 0 full forward, 1 even, 2 full aft, and choosing even splits the front and rear shields' total. So 3
+ * when they are even already (split again), 0 outside a flight or in a craft without shields (craft+9Bh
+ * bit 0 clear: the key does nothing there). Found by watching craft+BBh as S was pressed (2ac1:11a0). */
+enum { SHIELDS_CAPABLE = 0x9b, SHIELD_SETTING = 0xbb, SHIELDS_EVEN = 1 };
+
+int joystick_shield_taps(void)
+{
+	if (!wc_section_loaded(FLIGHT_SECTION)) return 0;
+	uint32_t ds = (uint32_t)(wc_reloc + 0x1000 + DGROUP) * 16;
+	uint16_t craft = (uint16_t)mrd(ds + PLAYER_CRAFT, 2);
+	if (!craft || !(M[ds + craft + SHIELDS_CAPABLE] & 1)) return 0;
+	uint8_t setting = M[ds + craft + SHIELD_SETTING];
+	if (setting > 2) return 0;
+	return setting == SHIELDS_EVEN ? 3 : (SHIELDS_EVEN - setting + 3) % 3;
+}

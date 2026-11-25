@@ -28,7 +28,8 @@
  *   WC_JOYSTICK=0   no joystick (by default a centred one, moved by a game controller)
  *   WC_NET=...      two players over UDP (see net.c)
  *   WC_STICK_KEYS=b:key,...  keys a flight stick's buttons press (numbered as on the stick; default
- *                   3:f9,4:f10,5:shift+f9,6:shift+f10,11:t,12:y; "none" for none), e.g. 7:tab
+ *                   3:f9,4:f10,5:shift+f9,6:shift+f10,9:shields,11:t,12:y; "none" for none, "shields"
+ *                   presses S until X-Wing's shields are even), e.g. 7:tab
  *   WC_THROTTLE_AXIS=n  the flight stick's axis that sets X-Wing's throttle (default 3 on a stick with
  *                   4 or more axes; -1: none) */
 #include <libgen.h>

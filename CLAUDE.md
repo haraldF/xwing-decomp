@@ -298,8 +298,14 @@ saves. Everything under `out/` is generated and ignored.
   frames, then held while the others turned). Now the hat holds button 2 alone for 350 ms (ROLL_WAIT),
   then x; a shorter tap keeps button 2 held that long, so it doesn't retarget. Checked headless with
   `+j2`, then `%100.0` 102 ticks later: the nose moves < 0.5 degree during the roll.
+- Button 9 makes the shields even (the user's wish): X-Wing's S cycles the player's craft+BBh, 0 full
+  forward, 1 even, 2 full aft, then 0 (2ac1:11a0; only with craft+9Bh bit 0, shields), and choosing even
+  splits the front and rear shields' total. The button sends a pseudo key (SHIELDS, 7Fh); the emulation
+  thread reads the setting (joystick.c `joystick_shield_taps`: 1 tap from forward, 2 from aft, 3 when even
+  already, so it splits again) and taps S that often, 60 ms apart. WC_STICK_KEYS calls it `shields`.
+  Checked headless with WC_KEYS `b9` (a stick button as the window sends it) and WC_WATCH on craft+BBh.
 - Stick buttons 3-6 press F9, F10, Shift+F9, Shift+F10, buttons 11 and 12 T and Y (next and previous
-  target; WC_KEYS can't press buttons past 2, so untested headless) (the user's choice; pc.c `stick_keys`,
+  target; the Proving Ground has none to cycle, so their effect is untested) (the user's choice; pc.c `stick_keys`,
   `pc_stick_button` presses the left Shift around a key marked SHIFTED; WC_STICK_KEYS takes `shift+f9`).
   X-Wing reads the BIOS buffer, where the BIOS stored Shift+F9 as plain F9: Shift/Ctrl/Alt+F1-F10 now get
   their own codes (54h-5Dh, 5Eh-67h, 68h-71h) as on a PC. Checked headless (WC_KEYS `+shift`): F9
