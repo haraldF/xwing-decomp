@@ -1,10 +1,11 @@
 /* The host with SDL3: a window showing the VGA picture at 4:3, the keyboard as PC scancodes, the
  * mouse for the mouse driver (mouse.c), a game controller as the joystick (joystick.c).
- * Cmd+F toggles full screen, Cmd+Up/Down change the speed (in flight the frame rate, elsewhere the
+ * Cmd+F toggles full screen, Cmd+I invincibility (X-Wing's player craft), Cmd+Up/Down change the speed (in flight the frame rate, elsewhere the
  * instruction rate), Cmd+Left/Right the mouse's speed in full screen (all shown in the title), Cmd+Q or closing the window quits. WC_HEADLESS=1: no
  * window. */
 #include <pthread.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 #include <stdlib.h>
 
@@ -117,6 +118,7 @@ static void show_speed(void)
 	if (c) snprintf(title, sizeof title, "X-Wing \xe2\x80\x94 %llu cycles/ms, %llu fps in flight, mouse \xc3\x97%.2g",
 		(unsigned long long)c, (unsigned long long)pc_flight_fps(0), mouse_speed);
 	else snprintf(title, sizeof title, "X-Wing \xe2\x80\x94 max speed, mouse \xc3\x97%.2g", mouse_speed);
+	if (pc_invincible(0)) snprintf(title + strlen(title), sizeof title - strlen(title), ", invincible");
 	if (wc_net_on) {
 		char named[300];
 		snprintf(named, sizeof named, "%s - %s", wc_net_join ? "Wingman" : "Commander", title);
@@ -131,6 +133,10 @@ static void key(const SDL_KeyboardEvent *e)
 	if (e->mod & SDL_KMOD_GUI) { /* Cmd: for the Mac, not the game */
 		if (e->down && !e->repeat && e->scancode == SDL_SCANCODE_F) {
 			SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+		}
+		if (e->down && !e->repeat && e->scancode == SDL_SCANCODE_I) {
+			pc_invincible(1);
+			show_speed();
 		}
 		if (e->down && (e->scancode == SDL_SCANCODE_LEFT || e->scancode == SDL_SCANCODE_RIGHT)) {
 			mouse_speed *= e->scancode == SDL_SCANCODE_RIGHT ? 1.25f : 0.8f;

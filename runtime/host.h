@@ -36,6 +36,8 @@ void pc_joystick(int x, int y, int roll, int buttons);
 /* A flight stick's throttle: 0 (pulled back) to 1000 (pushed forward), -1: none. In X-Wing's flight it
  * sets the engines' throttle whenever it moves (joystick.c). */
 void pc_throttle(int level);
+/* X-Wing's player craft can't be damaged (WC_INVINCIBLE=1; Cmd+I): with toggle, switch it; whether it is on. */
+int pc_invincible(int toggle);
 uint8_t pc_stick_key(unsigned button); /* the key a flight stick's button (from 0) presses, 0: none */
 void pc_stick_button(unsigned button, int down); /* presses or releases it (with Shift if it has one) */
 /* Provided by the host: the program ends with this code (DOS exit, or an error), on the emulation's

@@ -151,3 +151,64 @@ int joystick_shield_taps(void)
 	if (setting > 2) return 0;
 	return setting == SHIELDS_EVEN ? 3 : (SHIELDS_EVEN - setting + 3) % 3;
 }
+
+/* Invincibility (WC_INVINCIBLE=1, Cmd+I in the window). A hit on a craft (section 22, 1e65:1cb0) comes off
+ * the shield of the side hit (craft+B6h front, +B8h rear) while that is larger than the damage; the rest
+ * goes to the hull's damage (+94h; destroyed at the hull's strength, +96h), and may knock out a system
+ * (a bit of +9Ah or +9Bh cleared). So once a frame in flight the player's shields are kept at least at
+ * their craft type's full charge (the type table at segment DGROUP:[6AFAh], E0h bytes per type, the
+ * player's type at DGROUP:[BFB5h]: +D02h front, +D04h rear; 2500 each in an X-wing, whose hull is 700),
+ * the hull's damage at 0 and the systems as they were at the flight's start (switched on later, it
+ * repairs them). A single hit can be larger than a shield (damage up to 7FFCh), and the hull is checked
+ * right after it: the hull's strength is FFFFh meanwhile (put back when switched off). */
+enum { CRAFT_TYPES = 0x6afa, PLAYER_TYPE = 0xbfb5, TYPE_SIZE = 0xe0, TYPE_SHIELDS = 0xd02,
+	HULL_DAMAGE = 0x94, HULL = 0x96, SYSTEMS = 0x9a, SHIELDS = 0xb6 };
+
+static _Atomic int invincible = -1; /* -1: WC_INVINCIBLE not read yet */
+
+int pc_invincible(int toggle)
+{
+	int on = atomic_load(&invincible);
+	if (on < 0) {
+		const char *e = getenv("WC_INVINCIBLE");
+		on = e && *e && strcmp(e, "0");
+	}
+	if (toggle) {
+		on = !on;
+		fprintf(stderr, "wc: invincible %s (WC_INVINCIBLE)\n", on ? "on" : "off");
+	}
+	atomic_store(&invincible, on);
+	return on;
+}
+
+void joystick_invincible(void)
+{
+	static uint64_t last_frame;
+	static uint16_t systems, hull, last_craft;
+	if (!wc_section_loaded(FLIGHT_SECTION)) return;
+	uint32_t ds = (uint32_t)(wc_reloc + 0x1000 + DGROUP) * 16;
+	uint16_t craft = (uint16_t)mrd(ds + PLAYER_CRAFT, 2);
+	if (!craft) return;
+	uint64_t now = pc_ticks();
+	if (now - last_frame > NEW_FLIGHT_TICKS || craft != last_craft) systems = hull = 0; /* a new flight */
+	last_frame = now;
+	last_craft = craft;
+	if (!systems) systems = (uint16_t)mrd(ds + craft + SYSTEMS, 2);
+	uint16_t strength = (uint16_t)mrd(ds + craft + HULL, 2);
+	if (!pc_invincible(0)) {
+		if (hull && strength == 0xffff) mwr(ds + craft + HULL, 2, hull);
+		return;
+	}
+	if (strength != 0xffff) {
+		hull = strength;
+		mwr(ds + craft + HULL, 2, 0xffff);
+	}
+	uint32_t type = (uint32_t)mrd(ds + CRAFT_TYPES, 2) * 16 + M[ds + PLAYER_TYPE] * TYPE_SIZE + TYPE_SHIELDS;
+	for (int side = 0; side < 2; side++) {
+		uint16_t full = (uint16_t)mrd(type + 2 * side, 2), now_ = (uint16_t)mrd(ds + craft + SHIELDS + 2 * side, 2);
+		if ((int16_t)now_ < (int16_t)full) mwr(ds + craft + SHIELDS + 2 * side, 2, full);
+	}
+	if (mrd(ds + craft + HULL_DAMAGE, 2)) mwr(ds + craft + HULL_DAMAGE, 2, 0);
+	uint16_t s = (uint16_t)mrd(ds + craft + SYSTEMS, 2);
+	if ((s | systems) != s) mwr(ds + craft + SYSTEMS, 2, s | systems);
+}

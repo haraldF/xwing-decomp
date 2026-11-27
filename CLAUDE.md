@@ -95,19 +95,31 @@ saves. Everything under `out/` is generated and ignored.
   by its segment), so `discover`/`play` regenerate only that one (cli.ts `targetOf`, ~3 s) and rebuild;
   `recomp 2104f8 ...` does the same by hand, plain `recomp` regenerates everything (~45 s). A worker pool
   running all Ghidra programs at once saved only ~25%, the JVM start dominates.
-- Missing code inside an instruction already recompiled is a broken return or jump, not code: `play` once
-  stopped at 60808, IMUSE.ENG's 0808h, one byte past the return address of `call 0c50` at 0804h (its
-  command 8, start a sound), right after the first won Tour of Duty mission; added as an entry, it decoded
-  as nonsense (`les cx,[76ff]`). WcRecomp writes each program's emitted instructions (`instructions*.txt`
-  in out/recomp/, "start length" in entries.txt's addresses) and discover/play refuse such addresses
-  (cli.ts `instructionAround`); none of the 319 entries was one. The cause of 60808 isn't known yet.
+- Missing code inside an instruction already recompiled is a broken call, return or jump, not code: `play`
+  stopped twice at 60808, IMUSE.ENG's 0808h, after won missions (the second time in the debriefing, section
+  6); added as an entry, it decoded as nonsense (`les cx,[76ff]`). WcRecomp writes each program's emitted
+  instructions (`instructions*.txt` in out/recomp/, "start length" in entries.txt's addresses) and
+  discover/play refuse such addresses (cli.ts `instructionAround`); none of the 319 entries was one.
   `play` keeps every start's stderr in out/play.log and, on a failure, the memory in out/play-dump.bin
   (WC_DUMP, unless set).
+- 60808 in that dump: IMUSE's entry (0000h) calls through its command table (DS:004Ch = 5BACh in the file,
+  21 words, `call [bp-68h]` at 01CEh), and command 0Eh's word was 0808h. The engine's data from DS:001Ah
+  to 0087h (part of the copyright string, its variables at 32h-49h, the table) was 110 bytes of only 00h and
+  08h, DS:0000-0003 changed too; its code and the rest were intact, the 320-byte rows around it weren't
+  pixels of the same kind, and no far pointer in memory pointed there. A normal run changes only DS:32h-49h
+  and 82h-88h. The writer isn't known. WcRecomp now lists the code pointer tables it reads in drivers' data
+  (`wc_driver.tables`, merged ranges; IMUSE's 5BACh, 6004h, 601Eh, 60ACh) and the runtime marks them like
+  code: the first write into one prints the instruction, registers and callers and saves the memory to
+  WC_DUMP's name with `-table` (play: out/play-dump-table.bin, which the missing code's dump doesn't replace).
+  The proving and tod routes, with FM and GM, write none; a write put in by hand was caught.
 - A section's code that only its descendants reach, by a direct CALLF/JMPF (relocated segment word): each
   section is analysed alone, so its own program never saw it. `play` stopped at 798929 (section 22, a
   routine after data that section 23 calls when DGROUP:5F4F is set); 201002 and 20edc0 (section 0, from
   sections 19 and 4) were the same. cli.ts `doPrepare` lists such targets in each section's manifest
   (`calls`, 357 of them) and WcRecomp seeds them like thunk targets; all three are found without entries.
+  The same for the resident code (BWING.json's `calls`, 218): sections far-call stubs there (`mov ax,n;
+  jmp`, 5 bytes each from 159c0) that no resident code calls; play stopped at 159c0, 159d9 and 159cf, now
+  found without entries (a padding byte at 15a01 is no longer decoded over the routine at 15a02).
 - Code found up front instead of in play (WcRecomp): every overlay thunk's target (the resident program);
   far pointers whose relocated segment names one of the program's own code segments (`farPointerTargets`);
   and wc-decomp's sweep over undecoded stretches, now for every program. Both seed only bytes that decode
@@ -320,6 +332,15 @@ saves. Everything under `out/` is generated and ignored.
   first ~300 ticks and whenever the lever moves, so the keys still work in between. The axis: 3 on a
   stick with 4 or more (X, Y, twist, slider: the user's Logitech Extreme 3D Pro reads -32768 pushed
   forward), WC_THROTTLE_AXIS=n otherwise; WC_KEYS `^n` sets it to n percent.
+- Invincibility (the user's wish): WC_INVINCIBLE=1 or Cmd+I in the window (the title says so). A hit
+  (section 22, 1e65:1cb0) comes off the side's shield (craft+B6h front, +B8h rear) while that is larger
+  than the damage; the rest goes to the hull's damage (+94h, destroyed at the strength, +96h, checked in
+  the same routine) and may clear a system's bit (+9Ah/+9Bh). joystick.c `joystick_invincible`, once a
+  frame: shields at least the type's full charge (type table at segment DGROUP:[6AFAh], E0h bytes per
+  type, DGROUP:[BFB5h] the player's: +D02h/+D04h; X-wing 2500 each, hull 700; B-wing 5000), the damage
+  0, the systems as at the flight's start, the strength FFFFh while on (a hit can be up to 7FFCh).
+  Checked headless on the B-wing's Death Star run (`historical 4 5`): destroyed without it, still flying
+  at 250000 with it. Tour of Duty mission 1's TIEs never fired at a craft sitting still.
 
 ## Mouse (runtime/mouse.c, host_sdl.c)
 

@@ -80,6 +80,8 @@ interface Manifest {
   section: SectionInfo | null;
   lineage: SectionInfo[];
   sections: SectionInfo[];
+  /** (the resident program) its code that sections call or jump to directly */
+  calls?: { targetSeg: number; targetOff: number }[];
 }
 interface SectionInfo {
   index: number; number: number; file: string; seg: number; paras: number; parent: number; virt: number;
@@ -128,8 +130,10 @@ function doPrepare(): XwingProgram {
     thunks: p.thunks.filter((t) => t.section === s.index).map((t) => ({ seg: t.seg, off: t.off, targetSeg: t.targetSeg, targetOff: t.targetOff })),
     calls: [],
   }));
-  // a section's direct far calls and jumps into an ancestor: the ancestor's own analysis never sees them
-  // (798929, a routine of section 22 that only section 23 calls, behind a flag, stopped play)
+  // a section's direct far calls and jumps into an ancestor or the resident code: their own analysis
+  // never sees them (798929, a routine of section 22 that only section 23 calls, behind a flag, stopped
+  // play; so did 159c0, 159d9 and 159cf, resident stubs `mov ax,n; jmp` that only sections call)
+  const residentCalls: { targetSeg: number; targetOff: number }[] = [];
   for (const c of p.sections) {
     const code = sectionCode(c, readOverlay);
     const ancestors = lineage(p, c).slice(0, -1);
@@ -138,7 +142,7 @@ function doPrepare(): XwingProgram {
       if (at < 3 || (code[at - 3] !== 0x9a && code[at - 3] !== 0xea)) continue;
       const targetSeg = code.readUInt16LE(at), targetOff = code.readUInt16LE(at - 2), lin = targetSeg * 16 + targetOff;
       const a = ancestors.find((x) => lin >= x.seg * 16 && lin < (x.seg + x.paras) * 16);
-      const calls = a && infos[a.index]!.calls;
+      const calls = a ? infos[a.index]!.calls : lin < p.residentEnd * 16 ? residentCalls : undefined;
       if (calls && !calls.some((t) => t.targetSeg * 16 + t.targetOff === lin)) calls.push({ targetSeg, targetOff });
     }
   }
@@ -154,7 +158,7 @@ function doPrepare(): XwingProgram {
     programSize: p.mz.image.length,
     sections: infos,
   };
-  const main: Manifest = { ...base, segments: resident, section: null, lineage: [] };
+  const main: Manifest = { ...base, segments: resident, section: null, lineage: [], calls: residentCalls };
   writeFileSync(path.join(manifestsDir, "BWING.json"), JSON.stringify(main, null, 1));
   for (const s of p.sections) {
     const chain = lineage(p, s);
@@ -172,7 +176,8 @@ function doPrepare(): XwingProgram {
     const m: Manifest = { ...base, segments: segs, section: infos[s.index]!, lineage: chain.map((x) => infos[x.index]!) };
     writeFileSync(path.join(manifestsDir, `${sectionName(s.index)}.json`), JSON.stringify(m, null, 1));
   }
-  console.log(`${p.sections.length} sections, ${p.thunks.length} thunks; overlay area ${hex(p.areaLo)}-${hex(p.areaHi)}`);
+  console.log(`${p.sections.length} sections, ${p.thunks.length} thunks; overlay area ${hex(p.areaLo)}-${hex(p.areaHi)}; ` +
+    `${residentCalls.length} resident routines that sections call directly`);
   return p;
 }
 
@@ -374,9 +379,14 @@ async function discover(play: boolean): Promise<void> {
   // play: in the window, without a time limit, at the normal speed; the game starts again after each recompile
   mkdirSync(capturesDir, { recursive: true });
   // play: what each start printed goes to out/play.log too (the terminal's copy scrolls away), and a
-  // failure saves the memory to out/play-dump.bin (WC_DUMP), for finding out afterwards what happened
+  // failure saves the memory to out/play-dump.bin (WC_DUMP), for finding out afterwards what happened;
+  // a write into a driver's code pointer table to out/play-dump-table.bin
   const playLog = path.join(out, "play.log");
-  if (play) writeFileSync(playLog, "");
+  const tableDump = path.join(out, "play-dump-table.bin");
+  if (play) {
+    writeFileSync(playLog, "");
+    rmSync(tableDump, { force: true });
+  }
   for (let round = 1; round <= 50; round++) {
     if (play) backupPilots();
     const env = play ? { WC_DUMP: path.join(out, "play-dump.bin"), ...process.env, WC_LOADED_DIR: capturesDir }
@@ -459,12 +469,15 @@ async function discover(play: boolean): Promise<void> {
     const target = targetOf(parseInt(missing, 16));
     const inside = instructionAround(target, parseInt(missing, 16));
     if (inside) {
-      // not code: a return or jump one or more bytes into an instruction recompiled already (IMUSE.ENG's
-      // 60808, one byte past a call's return address, decoded as nonsense when it was added as an entry)
+      // not code: a call, return or jump into an instruction recompiled already (IMUSE.ENG's 60808: a call
+      // through its command table, overwritten; added as an entry, it decoded as nonsense)
       console.log(`round ${round}: missing code at ${missing} (${targetName(target)}) is inside the instruction at ` +
-        `${hex(inside.start)} (${inside.length} bytes): a broken return or jump, not adding it:`);
+        `${hex(inside.start)} (${inside.length} bytes): a broken call, return or jump, not adding it:`);
       console.log((res.stderr ?? "").split("\n").slice(-12).join("\n"));
-      if (play) console.log(`The run's output is in ${playLog}, its memory in ${path.join(out, "play-dump.bin")}.`);
+      if (play) {
+        console.log(`The run's output is in ${playLog}, its memory in ${path.join(out, "play-dump.bin")}` +
+          (existsSync(tableDump) ? `, at the write into a driver's table in ${tableDump}.` : "."));
+      }
       break;
     }
     console.log(`round ${round}: missing code at ${missing} (${targetName(target)}), adding it as an entry point`);

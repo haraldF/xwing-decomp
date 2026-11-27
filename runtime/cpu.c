@@ -172,15 +172,31 @@ static int matches(uint16_t seg, const struct wc_driver *c)
 	return 1;
 }
 
-static void mark_code(uint16_t seg, const struct wc_driver *c, int on)
+static void mark_bytes(uint16_t seg, uint32_t n, const uint16_t (*ranges)[2], int on)
 {
-	for (uint32_t r = 0; r < c->nranges; r++) {
-		for (uint32_t k = 0; k < c->ranges[r][1]; k++) {
-			uint32_t a = (seg * 16 + c->ranges[r][0] + k) & 0xfffff;
+	for (uint32_t r = 0; r < n; r++) {
+		for (uint32_t k = 0; k < ranges[r][1]; k++) {
+			uint32_t a = (seg * 16 + ranges[r][0] + k) & 0xfffff;
 			if (on) wc_codemap[a >> 3] |= (uint8_t)(1 << (a & 7));
 			else wc_codemap[a >> 3] &= (uint8_t)~(1 << (a & 7));
 		}
 	}
+}
+
+/* A driver's instruction bytes and its code pointer tables: writes there are reported (code_write). */
+static void mark_code(uint16_t seg, const struct wc_driver *c, int on)
+{
+	mark_bytes(seg, c->nranges, c->ranges, on);
+	mark_bytes(seg, c->ntables, c->tables, on);
+}
+
+/* Whether offset off of the driver is in one of its code pointer tables. */
+static int in_table(const struct wc_driver *c, uint32_t off)
+{
+	for (uint32_t r = 0; r < c->ntables; r++) {
+		if (off - c->tables[r][0] < c->tables[r][1]) return 1;
+	}
+	return 0;
 }
 
 static const struct wc_driver *registered(uint16_t seg)
@@ -223,21 +239,45 @@ static const struct wc_driver *driver_at(uint16_t seg)
 	return NULL;
 }
 
-/* WC_DUMP=file: the whole memory (1 MB), for looking at the program's state afterwards */
-void wc_dump_memory(const char *why)
+/* WC_DUMP=file: the whole memory (1 MB), for looking at the program's state afterwards; with a tag,
+ * to file-<tag>.bin (or file-<tag>), so a later dump doesn't replace it. */
+static void dump_memory(const char *tag, const char *why)
 {
 	const char *path = getenv("WC_DUMP");
-	FILE *f = path ? fopen(path, "wb") : NULL;
+	if (!path || !*path) return;
+	char name[1024];
+	size_t n = strlen(path);
+	if (!tag) snprintf(name, sizeof name, "%s", path);
+	else if (n > 4 && !strcmp(path + n - 4, ".bin")) snprintf(name, sizeof name, "%.*s-%s.bin", (int)(n - 4), path, tag);
+	else snprintf(name, sizeof name, "%s-%s", path, tag);
+	FILE *f = fopen(name, "wb");
 	if (!f) return;
 	fwrite(M, 1, MEM_SIZE, f);
 	fclose(f);
-	fprintf(stderr, "wc: memory saved to %s (%s)\n", path, why);
+	fprintf(stderr, "wc: memory saved to %s (%s)\n", name, why);
+}
+
+void wc_dump_memory(const char *why)
+{
+	dump_memory(NULL, why);
 }
 
 void code_write(uint32_t addr)
 {
 	for (int i = 0; i < nloaded; i++) {
 		uint32_t base = loaded[i].seg * 16u;
+		if (addr - base < 0x10000 && in_table(loaded[i].d, addr - base)) {
+			/* nothing writes these in the game (IMUSE's command table, overwritten with 0s and 8s,
+			 * made play stop at 60808): the writer, once */
+			static int reported;
+			if (!reported++) {
+				fprintf(stderr, "wc: write into driver %s's code pointer table at %04x:%04x by instruction %05x\n",
+					loaded[i].d->name, loaded[i].seg, addr - base, wc_last_ins);
+				cpu_report(stderr);
+				dump_memory("table", "a driver's table was overwritten");
+			}
+			continue;
+		}
 		if (addr - base < 0x10000 && !loaded[i].stale) {
 			static int reported;
 			loaded[i].stale = 1;

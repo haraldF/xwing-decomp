@@ -176,6 +176,8 @@ public class WcRecomp extends GhidraScript {
 	private int driverSeg = -1;
 	/** linear address -> length of each emitted instruction (driver mode: for the byte ranges) */
 	private final TreeMap<Long, Integer> codeBytes = new TreeMap<>();
+	/** (drivers) code pointer tables in the data: code address of the table -> its length in bytes */
+	private final TreeMap<Long, Integer> driverTables = new TreeMap<>();
 
 	@Override
 	protected void run() throws Exception {
@@ -264,6 +266,13 @@ public class WcRecomp extends GhidraScript {
 			List<Long> runs = unrolledRuns();
 			seeds.addAll(runs);
 			println("WcRecomp: " + runs.size() + " unrolled runs, " + runDisp.size() + " instructions in them");
+		}
+		// (X-Wing) the resident program's code that sections far-call or jump to directly (cli.ts)
+		if (sec == null && manifest.has("calls")) {
+			for (JsonElement e : manifest.getAsJsonArray("calls")) {
+				JsonObject t = e.getAsJsonObject();
+				seeds.add((load + t.get("targetSeg").getAsInt()) * 16L + t.get("targetOff").getAsInt());
+			}
 		}
 		if (sec != null) {
 			for (JsonElement e : sec.getAsJsonArray("thunks")) {
@@ -641,6 +650,22 @@ public class WcRecomp extends GhidraScript {
 		for (long[] r : merged) {
 			t.append("{ 0x").append(Long.toHexString(r[0])).append(", 0x").append(Long.toHexString(r[1])).append(" },\n");
 		}
+		List<long[]> tables = new ArrayList<>(); // the same table is also found as [bx+2], [bx+4], ...
+		for (var e : driverTables.entrySet()) {
+			long off = e.getKey() - virt, len = e.getValue();
+			long[] last = tables.isEmpty() ? null : tables.get(tables.size() - 1);
+			if (last != null && last[0] + last[1] >= off) {
+				last[1] = Math.max(last[1], off + len - last[0]);
+			}
+			else {
+				tables.add(new long[] { off, len });
+			}
+		}
+		t.append("};\nstatic const uint16_t tables[][2] = {\n");
+		for (long[] r : tables) {
+			t.append("{ 0x").append(Long.toHexString(r[0])).append(", 0x").append(Long.toHexString(r[1])).append(" },\n");
+		}
+		if (tables.isEmpty()) t.append("{ 0, 0 },\n");
 		byte[] image = new byte[0x10000];
 		currentProgram.getMemory().getBytes(start, image);
 		t.append("};\nstatic const uint8_t image[0x10000] = {");
@@ -654,7 +679,7 @@ public class WcRecomp extends GhidraScript {
 		t.append("\nconst struct wc_driver wc_drv_").append(name).append(" = {\n\t\"").append(name).append("\", 0x")
 				.append(Long.toHexString(virt)).append(", ").append(owner.size()).append(", addr, func, ")
 				.append(merged.size()).append(", ranges, image, &").append(relocVar).append(", ").append(rel.size())
-				.append(", relocs,\n};\n");
+				.append(", relocs, ").append(tables.size()).append(", tables,\n};\n");
 		writeIfChanged(out.resolve("drv_" + name + "_tables.c"), biased(t.toString(), bias));
 		println(String.format("WcRecomp: driver %s: %d functions + %d fragments, %d instructions in %d byte ranges; " +
 			"%d unhandled p-code ops", name, functions.size(), fragments.size(), owner.size(), merged.size(), unhandled));
@@ -1146,6 +1171,7 @@ public class WcRecomp extends GhidraScript {
 				continue;
 			}
 			List<Long> found = new ArrayList<>();
+			int end = 0;
 			for (int i = 0, zeros = 0; i < 64 && zeros < 3; i++) {
 				int w = wordAt(table + 2 * i);
 				if (w == 0) {
@@ -1157,9 +1183,11 @@ public class WcRecomp extends GhidraScript {
 					break;
 				}
 				found.add(virt + w);
+				end = 2 * (i + 1);
 			}
 			if (found.size() >= 2) {
 				targets.addAll(found);
+				driverTables.merge(table, end, Math::max);
 			}
 		}
 		return targets;

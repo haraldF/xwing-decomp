@@ -62,6 +62,8 @@ struct wc_driver {
 	int64_t *reloc;                     /* the factor it was loaded with (generated code adds it) */
 	uint32_t nrelocs;
 	const uint16_t *relocs;             /* offsets of the relocated words */
+	uint32_t ntables;
+	const uint16_t (*tables)[2];        /* offset and length of code pointer tables in its data */
 };
 /* A module DOS loaded with AX=4B03h at seg: its relocation factor and relocated words (dos.c). */
 int dos_module(uint16_t seg, uint16_t *factor, const uint16_t **off, uint32_t *n);
