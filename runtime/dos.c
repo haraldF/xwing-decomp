@@ -275,6 +275,61 @@ static int setmuse_ini(const char *dos, const char *path, int flags)
 	return fd;
 }
 
+/* Missions changed as the user wished (WC_MISSION_PATCHES=0: none). An .XWI file (X-Wing's mission, the
+ * format of MikeG621/Platform's Mission_XWING95.txt) has a header of CEh bytes, then 94h bytes per flight
+ * group: the name at +0, the craft type at +32h, and its points from +48h, seven X, then seven Y, Z and
+ * whether each is used (start 1, waypoints 1-3, starts 2 and 3, hyperspace; 160 = 1 km). A flight group
+ * with several start points arrives at one picked at random.
+ * MAX19.XWI, Tour III mission 10 ("Guard Vital Supply Depot"): the frigate RETSUB (group 7) arrives at one
+ * of three starts 0.6, 1.2 and 2.1 km from the containers at (0.4, -0.4) km and shoots them (1995 mission
+ * notes: restart until it is 2 km away). Its whole route moves 14 km along X: no point nearer than 10 km. */
+static const struct { const char *file; int group; const char *name; int16_t type, dx; } mission_moves[] = {
+	{ "MAX19.XWI", 7, "RETSUB", 14, 14 * 160 },
+};
+
+static int mission_patch(const char *dos, const char *path, int flags)
+{
+	const char *base = strrchr(dos, '\\') ? strrchr(dos, '\\') + 1 : strchr(dos, ':') ? strchr(dos, ':') + 1 : dos;
+	const char *e = getenv("WC_MISSION_PATCHES");
+	if (strcmp(wc_program.exe, "BWING.EXE") || (flags & O_ACCMODE) != O_RDONLY || (e && !strcmp(e, "0"))) return -1;
+	enum { HEADER = 0xce, GROUP = 0x94, TYPE = 0x32, X = 0x48, USED = 0x72 };
+	for (size_t m = 0; m < sizeof mission_moves / sizeof mission_moves[0]; m++) {
+		if (strcasecmp(base, mission_moves[m].file)) continue;
+		FILE *f = fopen(path, "rb");
+		if (!f) return -1;
+		uint8_t data[16384];
+		size_t n = fread(data, 1, sizeof data, f);
+		fclose(f);
+		size_t g = HEADER + (size_t)mission_moves[m].group * GROUP;
+		if (n == sizeof data || n < g + GROUP || strncmp((char *)data + g, mission_moves[m].name, 16)
+			|| (data[g + TYPE] | data[g + TYPE + 1] << 8) != mission_moves[m].type) {
+			fprintf(stderr, "wc: %s isn't as expected, not changed\n", mission_moves[m].file);
+			return -1;
+		}
+		for (int i = 0; i < 7; i++) {
+			uint8_t *x = data + g + X + 2 * i;
+			if (!(data[g + USED + 2 * i] | data[g + USED + 2 * i + 1])) continue;
+			uint16_t v = (uint16_t)((int16_t)(x[0] | x[1] << 8) + mission_moves[m].dx);
+			x[0] = (uint8_t)v;
+			x[1] = (uint8_t)(v >> 8);
+		}
+		static int told;
+		if (!told++)
+			fprintf(stderr, "wc: %s: %s's route moved %d km away (WC_MISSION_PATCHES=0: as it is)\n",
+				mission_moves[m].file, mission_moves[m].name, mission_moves[m].dx / 160);
+		char tmp[] = "/tmp/wc-mission-XXXXXX";
+		int fd = mkstemp(tmp);
+		if (fd < 0) return -1;
+		unlink(tmp);
+		if (write(fd, data, n) != (ssize_t)n || lseek(fd, 0, SEEK_SET) != 0) {
+			close(fd);
+			return -1;
+		}
+		return fd;
+	}
+	return -1;
+}
+
 static void open_file(int flags, const char *what)
 {
 	char dos[128], path[1024];
@@ -287,6 +342,7 @@ static void open_file(int flags, const char *what)
 	if (ems_dev) snprintf(path, sizeof path, "/dev/null");
 	int cfg = dos[0] && !ems_dev ? sound_cfg(dos, path, flags) : -1;
 	if (cfg < 0 && dos[0] && !ems_dev) cfg = setmuse_ini(dos, path, flags);
+	if (cfg < 0 && dos[0] && !ems_dev) cfg = mission_patch(dos, path, flags);
 	int fd = cfg >= 0 ? cfg
 		: !dos[0] ? (errno = ENOENT, -1)
 		: stat(path, &st) == 0 && S_ISDIR(st.st_mode) ? (errno = EACCES, -1) /* DOS can't open folders */

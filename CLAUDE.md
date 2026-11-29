@@ -341,6 +341,28 @@ saves. Everything under `out/` is generated and ignored.
   0, the systems as at the flight's start, the strength FFFFh while on (a hit can be up to 7FFCh).
   Checked headless on the B-wing's Death Star run (`historical 4 5`): destroyed without it, still flying
   at 250000 with it. Tour of Duty mission 1's TIEs never fired at a craft sitting still.
+- Invincibility covers the wingmen too (the user's wish: "only wingmen, no one else"). The craft are 28
+  records of 170h bytes at DGROUP:7046h (up to the object table at 9886h, 54h bytes per object, +2 the
+  craft type + 1, 0 = free slot; slots 0-27 are craft, the class ranges at DGROUP:2602h); object i's
+  craft is 7046h + i * 170h, the player's slot is DGROUP:[BFB0h] (section 22, 2722:1492). Craft +0 is the
+  type (the type table's index, = [BFB5h] for the player), +5 the flight group (the mission's index,
+  [D9F8h] stored at 2722:1588; the .XWI's flight groups are 148 bytes after a 206-byte header, also in
+  memory). Wingmen = live slots of the player's group. The AI keeps its shields all in front (X-wing
+  5000/0), so a wingman's are topped up in total, into the front. Found in a dump of Tour I mission 1
+  (DEFECT.XWI: RED, 2 craft; the player in slot 1, Red 2 in slot 0). Checked headless with all 30
+  historical routes: wingmen were hit in ten; without it a wingman died in `historical 0 4`, `1 3`, `1 5`
+  (damage past the hull), with it none did.
+- Mission patches (dos.c `mission_patch`, the user's wish; WC_MISSION_PATCHES=0 turns them off): the
+  game reads a changed copy of the .XWI, the file stays as it is. Tour III's list is MISSIONS.LFD's TEXT
+  `tour3` (mission 10, "Guard Vital Supply Depot", is MAX19.XWI). Its frigate RETSUB (group 7) has three
+  start points (0.6, 1.2 and 2.1 km from the containers), one picked at random from the C runtime's rand
+  (seeded with time() at 1000:0182; headless WC_TIME fixes it), and shoots the containers within seconds
+  from the near ones; 1995 mission notes advise restarting until it is 2 km away. Its route now moves 14 km
+  along X (no point nearer than 10 km); checked headless with MAX19 copied over KEYAN.XWI (`historical 1 5`):
+  all 12 containers whole at 300000 for three seeds, 6 without it. The .XWI layout used: header CEh bytes
+  (groups at CAh), 94h bytes per group (name +0, cargo +10h, type +32h (1-based), IFF +34h (0: by type),
+  craft +38h, points +48h: 7 X, 7 Y, 7 Z, 7 used; 160 = 1 km, 256 units in flight memory each), from
+  MikeG621/Platform's Mission_XWING95.txt; in flight the mission is at segment DGROUP:[6AF4h] + 1Ah.
 
 ## Mouse (runtime/mouse.c, host_sdl.c)
 

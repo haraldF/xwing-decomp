@@ -1,6 +1,6 @@
 /* The host with SDL3: a window showing the VGA picture at 4:3, the keyboard as PC scancodes, the
  * mouse for the mouse driver (mouse.c), a game controller as the joystick (joystick.c).
- * Cmd+F toggles full screen, Cmd+I invincibility (X-Wing's player craft), Cmd+Up/Down change the speed (in flight the frame rate, elsewhere the
+ * Cmd+F toggles full screen, Cmd+I invincibility (X-Wing's player craft and wingmen), Cmd+Up/Down change the speed (in flight the frame rate, elsewhere the
  * instruction rate), Cmd+Left/Right the mouse's speed in full screen (all shown in the title), Cmd+Q or closing the window quits. WC_HEADLESS=1: no
  * window. */
 #include <pthread.h>
