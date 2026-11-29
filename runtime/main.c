@@ -18,9 +18,10 @@
  *   WC_WAV=file     record the sound (AdLib or MT-32, with the Sound Blaster's) to a WAV file
  *   WC_SB=0         no Sound Blaster (by default one at 220h, IRQ 5, DMA 1)
  *   WC_CYCLES=n     instructions per millisecond (default 8334, WC2 12000; "max": unlimited; Cmd+Up/Down in the window)
- *   WC_FPS=n        frames per second in space flight, where frames are paced instead (default 15; 0: off;
- *                   Cmd+Up/Down in flight)
- *   WC_STATS=1      print the frame rate in flight every second
+ *   WC_FPS=n        Wing Commander's space flight: frames per second, paced instead of instructions
+ *                   (default 15; 0: off; Cmd+Up/Down in flight). No effect in X-Wing, which never calls
+ *                   the frame copy it hooks: its flight runs at WC_CYCLES
+ *   WC_STATS=1      print the frame rate in flight every second (with WC_FPS, so not in X-Wing)
  *   WC_EMS=0        no expanded memory (EMS, 8 MB by default, as in GOG's DOSBox)
  *   WC_WARP=0       no quick start (until the first picture, time runs 20 times as fast)
  *   WC_CLOCK=x      instructions: emulated time from the instructions executed (default headless),
