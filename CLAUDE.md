@@ -352,6 +352,24 @@ saves. Everything under `out/` is generated and ignored.
   (DEFECT.XWI: RED, 2 craft; the player in slot 1, Red 2 in slot 0). Checked headless with all 30
   historical routes: wingmen were hit in ten; without it a wingman died in `historical 0 4`, `1 3`, `1 5`
   (damage past the hull), with it none did.
+- AI skill (found with a temporary read watch over all 28 craft's skill word in combat missions): the
+  flight group's AI rank (.XWI +84h) is read once at creation (2722:1198 into DGROUP:E650h) and becomes the
+  craft's word +2: 0, 4000h, 8000h, C000h, FFFFh (novice..top ace; the byte +3 is its high half). Nothing
+  else in flight looks at the rank. Its readers: section 27's refire countdown (4d02:00b0: a weapon's
+  delay, craft+112h + 4n & 7Fh, drops by frame time / 2 at >= AAAAh, / 4 at >= 5555h, else / 6); the turn
+  rate towards the wanted heading (78ccd4 with skill/2 + 8000h, some manoeuvres skill/8 + 4000h); the aim's
+  lead (section 27, 4d2a:0128-0162: distance * DGROUP:[C948h] >> 14, the bolt's flight in frames, plus a
+  random -1..+2 frames, times the skill (fixed-point multiply 7a8736, FFFFh = 1), times the target's last
+  frame's motion, object +4.. minus +10h..; the bolt flies at that point, so a novice doesn't lead at
+  all); and a tier at DGROUP:E64Ch (788ba0: < 8000h 0, < C000h 1, else 2) selecting per-tier constants:
+  DGROUP:1946h (9, 6, 3) * ECh into craft+46h (a delay), ranges for the range test 2000:34d4 (14F4h:
+  0.8/1.2/1.4 km around the craft's target craft+3Ch; 1BD8h 0.8/1.1/1.4 km; 1524h 200/300/400 m and
+  1530h 25/50/100 m over the objects from slot 28 on, i.e. incoming fire), and (tier + 1) * 1D8h against
+  craft+E2h. Ace and top ace differ only in the turn rate and lead (C000h vs FFFFh).
+- The frame time DGROUP:C802h (ticks since the last frame, DGROUP:BF46h; the loop waits for at least 4,
+  so headless it is always 4) and C948h = ECh / C802h make motion and the lead frame-rate independent
+  (bolts 278 units a frame at 4: 69.5 a tick, 16384 / ECh = 69.4). Only the lead's random -1..+2 is in
+  frames: the faster the frames, the smaller that error.
 - Mission patches (dos.c `mission_patch`, the user's wish; WC_MISSION_PATCHES=0 turns them off): the
   game reads a changed copy of the .XWI, the file stays as it is. Tour III's list is MISSIONS.LFD's TEXT
   `tour3` (mission 10, "Guard Vital Supply Depot", is MAX19.XWI). Its frigate RETSUB (group 7) has three
