@@ -227,6 +227,7 @@ static inline int returns_here(uint32_t linear)
 /* Before every instruction: count it, deliver pending hardware interrupts (checked every 1024
  * instructions, or right away while one is pending), trace. */
 extern int wc_irq_pending;
+extern int wc_irq0_hold; /* > 0: the timer interrupt waits (inside an iMUSE command, cpu.c) */
 void irq_poll(uint32_t at);
 #define TRACE_INS(a) (wc_last_ins = (a), ++wc_icount, (wc_irq_pending || !(wc_icount & 0x3ff)) ? irq_poll(a) : (void)0, \
 	wc_trace >= 2 ? trace_ins(a) : (void)0)

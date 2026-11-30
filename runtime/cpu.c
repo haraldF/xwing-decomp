@@ -381,7 +381,20 @@ void run(uint32_t linear)
 			if (d->virt + off == FRAME_COPY) {
 				pc_frame(FRAME_COPY);
 			}
+			/* X-Wing's iMUSE (IMUSE.ENG) runs its sequencer from its timer handler (offset 0E45h, INT 8 at 291
+			 * Hz) without a lock against its own commands, which the game calls (offset 0) with interrupts
+			 * on. A tick ending a note while command 0Ch was stealing that note's voice (6000:28dc chooses a
+			 * busy slot, the tick frees it, then 2a4b follows the empty slot's voice, 0, to DS:0004 and from
+			 * there to "F7F7h") cleared bits over its data from DS:0000 and its command table: the call to
+			 * 0808h, "missing code at 60808". So the timer waits while the game is inside a command, as if
+			 * the engine had cleared IF; not during its start (INT 8 then is its counting handler at 0DA2h,
+			 * which the command waits for). */
+			int hold = off == 0 && mrd(0x20, 2) == 0x0e45 && mrd(0x22, 2) == seg;
+			static int told;
+			if (hold && wc_trace && !told++) fprintf(stderr, "wc: the timer waits during iMUSE commands (%04x)\n", seg);
+			wc_irq0_hold += hold;
 			run_code(d->virt + off);
+			wc_irq0_hold -= hold;
 			return;
 		}
 		fflush(stdout);

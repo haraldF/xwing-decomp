@@ -112,6 +112,20 @@ saves. Everything under `out/` is generated and ignored.
   code: the first write into one prints the instruction, registers and callers and saves the memory to
   WC_DUMP's name with `-table` (play: out/play-dump-table.bin, which the missing code's dump doesn't replace).
   The proving and tod routes, with FM and GM, write none; a write put in by hand was caught.
+- The writer, caught by that guard in play (2026-11-30): IMUSE.ENG itself, 6000:4597 (`and [bx+si],ax`
+  in 453e, which clears a voice's channel bit in its two 256-byte note bitmaps). Command 0Ch's voice
+  steal (28dc) picks a busy slot of a player (DS:2014h, the player list at DS:1FCEh, 20h-byte records from
+  player+24h; [slot] the voice), calls 43e0 (only searches), then frees the slot (2a4b, 2ae4) and the
+  voice's partner through [[voice+4]+2]. The slot was already empty: the timer handler (0E45h, INT 8
+  directly, 291 Hz; its flag DS:89h only stops it re-entering itself, DS:36h is the pause count) had ended
+  that note in between. Voice 0 led to DS:0004, from there to F7F7h, and 453e ANDed ~F7F7h = 0808h over
+  DS:0000-00FFh with a null bitmap: the 00/08 bytes and the command table's 0808h. The engine has no
+  CLI/STI and the game calls it with interrupts on (resident 1143:01d4 etc.), so this race is the
+  original's (rare: a tick inside the few hundred instructions of a steal, ending that very note).
+  cpu.c now holds IRQ0 (pc.c `wc_irq0_hold`, delivered at the command's return) while the game is inside
+  a driver's offset 0 whose segment's 0E45h is INT 8, i.e. an iMUSE command; not during its start, when
+  INT 8 is its counting handler 0DA2h and the command waits for ticks. WC_TRACE says so once. The tod
+  route ran to its end with music.
 - A section's code that only its descendants reach, by a direct CALLF/JMPF (relocated segment word): each
   section is analysed alone, so its own program never saw it. `play` stopped at 798929 (section 22, a
   routine after data that section 23 calls when DGROUP:5F4F is set); 201002 and 20edc0 (section 0, from

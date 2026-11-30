@@ -584,6 +584,7 @@ static void poll_devices(void)
 }
 
 static void deliver(uint32_t at);
+int wc_irq0_hold;
 void mouse_poll(void);
 void ems_irq(int enter);
 
@@ -1510,7 +1511,7 @@ static void deliver(uint32_t at)
 	if (!rd(R_IF, 1)) {
 		return;
 	}
-	int ready = wc_irq_pending & ~pic_mask & ~pic_in_service;
+	int ready = wc_irq_pending & ~pic_mask & ~pic_in_service & ~(wc_irq0_hold ? 1 : 0);
 	for (int irq = 0; irq < 8; irq++) {
 		if (ready & (1 << irq)) {
 			/* nothing of lower number may be in service either */
