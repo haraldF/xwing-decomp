@@ -652,7 +652,9 @@ static void net_pace(void)
 static void throttle(void)
 {
 	if (wc_net_on) {
-		if (!view_child) net_pace();
+		static int unpaced = -1; /* WC_NET_UNPACED=1: as fast as both can, for tests */
+		if (unpaced < 0) unpaced = getenv("WC_NET_UNPACED") != NULL;
+		if (!view_child && !unpaced) net_pace();
 		return;
 	}
 	uint64_t cycles = atomic_load_explicit(&cycles_per_ms, memory_order_relaxed);
@@ -986,7 +988,7 @@ static void friend_burner(uint16_t ship)
 
 void friend_report(void)
 {
-	if (friend_len || wc_net_on) fprintf(stderr, "wc: friend: %llu gun calls, %llu frames on target\n", (unsigned long long)friend_shots, (unsigned long long)friend_aimed);
+	if (friend_len) fprintf(stderr, "wc: friend: %llu gun calls, %llu frames on target\n", (unsigned long long)friend_shots, (unsigned long long)friend_aimed);
 	const char *shot = getenv("WC_VIEW_SHOT");
 	FILE *f = shot && view ? fopen(shot, "wb") : NULL;
 	if (f) {
@@ -1419,6 +1421,295 @@ int pc_view_frame(uint8_t *pixels, uint8_t *palette)
 	memcpy(pixels, view->pixels[i], sizeof view->pixels[i]);
 	memcpy(palette, view->palette[i], sizeof view->palette[i]);
 	return 1;
+}
+
+/* X-Wing's friend view: WC_NET_CRAFT="RED 2" on the friend's side (or without WC_NET, to look from another
+ * craft alone). Each flight frame (xfly_hook) a forked copy of the machine makes that craft the player's (DGROUP:[BFACh] its object, [BFAEh] its craft record, [BFB0h] its slot; the ship type [BFB5h]
+ * stays the host's, whose cockpit pictures are loaded), runs to the next frame, leaves its picture in shared
+ * memory and ends; vga.c shows the newest instead of the game's while they keep coming. The copy has its own
+ * EMS and video memory (ems_private): X-Wing's are a file shared with the game. Craft are named as the
+ * targeting computer names them: the flight group's name (the mission's groups, 94h bytes each from
+ * [6AF4h]:00E8h), and when the group has more than one craft ([6B18h]:0120h + 94h * group) craft+6Eh + 1. */
+enum { XW_DGROUP = 0x3f1c, XW_FLIGHT = 22, XW_OBJECTS = 0x9886, XW_OBJECT_SIZE = 0x54, XW_OBJECT_TYPE = 2,
+	XW_CRAFTS = 0x7046, XW_CRAFT_SIZE = 0x170, XW_SLOTS = 28, XW_GROUP = 5, XW_NUMBER = 0x6e,
+	XW_PLAYER_OBJECT = 0xbfac, XW_PLAYER_CRAFT = 0xbfae, XW_PLAYER_SLOT = 0xbfb0, XW_TARGET = 0xbfb8,
+	XW_MISSION = 0x6af4, XW_GROUP_NAMES = 0xe8, XW_COUNTS = 0x6b18, XW_GROUP_COUNT = 0x120, XW_GROUP_SIZE = 0x94,
+	XW_LASERS = 0xbe, XW_FIRE_LINK = 0xc3, XW_LASER_LIGHTS = 0x7c12e6 };
+static int xview_child;
+
+static uint32_t xw_ds(void) { return (uint32_t)(wc_reloc + 0x1000 + XW_DGROUP) * 16; }
+
+/* Upper case, single spaces, none at the ends. */
+static void xw_normal(char *dst, size_t size, const char *src, size_t len)
+{
+	size_t n = 0;
+	for (size_t i = 0; i < len && src[i] && n + 1 < size; i++) {
+		char c = src[i] >= 'a' && src[i] <= 'z' ? (char)(src[i] - 32) : src[i];
+		if (c == ' ' && (!n || dst[n - 1] == ' ')) continue;
+		dst[n++] = c;
+	}
+	while (n && dst[n - 1] == ' ') n--;
+	dst[n] = 0;
+}
+
+/* The live craft WC_NET_CRAFT names (the friend's, on both PCs), -1 for none. */
+static int xview_slot(uint32_t ds, char *name, size_t size)
+{
+	char want[40];
+	const char *craft = net_friend_craft();
+	xw_normal(want, sizeof want, craft, strlen(craft));
+	if (!*want) return -1;
+	const uint32_t names = (uint32_t)mrd(ds + XW_MISSION, 2) * 16 + XW_GROUP_NAMES;
+	const uint32_t counts = (uint32_t)mrd(ds + XW_COUNTS, 2) * 16 + XW_GROUP_COUNT;
+	for (int slot = 0; slot < XW_SLOTS; slot++) {
+		if (!M[ds + XW_OBJECTS + slot * XW_OBJECT_SIZE + XW_OBJECT_TYPE]) continue;
+		const uint32_t craft = ds + XW_CRAFTS + slot * XW_CRAFT_SIZE;
+		const uint32_t group = M[craft + XW_GROUP];
+		char base[24], full[40];
+		xw_normal(base, sizeof base, (const char *)M + names + group * XW_GROUP_SIZE, 16);
+		if (mrd(counts + group * XW_GROUP_SIZE, 2) > 1) snprintf(full, sizeof full, "%s %u", base, M[craft + XW_NUMBER] + 1u);
+		else snprintf(full, sizeof full, "%s", base);
+		char one[48];
+		snprintf(one, sizeof one, "%s 1", want); /* "RED" is RED 1 */
+		if (!strcmp(full, want) || !strcmp(full, one)) {
+			snprintf(name, size, "%s", full);
+			return slot;
+		}
+	}
+	return -1;
+}
+
+static void xview_publish(void)
+{
+	int next = !atomic_load(&view->current);
+	memcpy(view->pixels[next], ems_vram(), sizeof view->pixels[next]);
+	memcpy(view->palette[next], wc_palette, sizeof view->palette[next]);
+	atomic_store(&view->current, next);
+	atomic_store(&view->when, real_ns());
+	atomic_fetch_add(&view->pictures, 1);
+}
+
+/* Section 23's laser lights (48ed:0146): each laser's fire-link byte (craft+C3h on, 1 single, 2 dual, 3
+ * quad) is the player's setting, but the AI writes 0 there while it doesn't fire (21b8:0180's handler at
+ * 25f8:0a0c), and the lights then draw with a state never set (garbage over the cockpit). In the view, a
+ * friend's AI craft shows single fire instead. */
+void xview_hook(void)
+{
+	if (!xview_child) return;
+	const uint32_t craft = xw_ds() + (uint32_t)mrd(xw_ds() + XW_PLAYER_CRAFT, 2);
+	for (unsigned i = 0; i < M[craft + XW_LASERS] && i < 8; i++)
+		if (!M[craft + XW_FIRE_LINK + i]) M[craft + XW_FIRE_LINK + i] = 1;
+}
+
+/* Calls the far routine at code with CS = seg (Ghidra's) and the word arguments args[0..n-1] (the first
+ * pushed last, as C pushes them), as a CALLF would: its RETF returns here through the shadow return stack.
+ * Returns AX; the registers are as they were. */
+static uint16_t xw_far_call(uint16_t seg, uint32_t code, int n, const uint16_t *args)
+{
+	static uint8_t saved[sizeof R];
+	memcpy(saved, R, sizeof R);
+	const uint16_t cs = (uint16_t)rd(R_CS, 2);
+	uint16_t sp = (uint16_t)rd(R_SP, 2);
+	for (int i = n - 1; i >= 0; i--) {
+		sp -= 2;
+		memcpy(M + rd(R_SS, 2) * 16u + sp, &args[i], 2);
+	}
+	sp -= 4;
+	const uint16_t frame[2] = { 0, cs }; /* returns to CS:0000, which only the shadow stack takes */
+	memcpy(M + rd(R_SS, 2) * 16u + sp, frame, 4);
+	wr(R_SP, 2, sp);
+	wr(R_CS, 2, (uint64_t)(seg + wc_reloc) & 0xffff);
+	push_ret_at(code, (uint32_t)cs * 16u);
+	run_code(code);
+	pop_ret();
+	const uint16_t ax = (uint16_t)rd(R_AX, 2);
+	memcpy(R, saved, sizeof R);
+	return ax;
+}
+
+/* X-Wing: the friend flies their craft (WC_NET_CRAFT, the same on both PCs; CLAUDE.md "Two players"). Each
+ * frame, before the player's input routine (cli.ts hook 78071c, the CALLF of 2ac1:0004: the stick into
+ * DS:C642h/C64Ah/C710h, the keys into [C63Ch], the flight recorder, the button combinations, the shot
+ * (29e8:04da), button 2's timing, then 2ac1:058e, the steering and the key commands), this does the same for
+ * the friend's craft: the player's pointers moved to it, the friend's stick as 1bf1:000e makes the host's
+ * (x * 78h, y * 32h, the buttons), no key yet, and the player's own variables (xw_pilot) the friend's copy.
+ * The host's pass right after writes its scratch values again. The AI leaves the craft alone: its script
+ * (craft+20h) is the player's, which does nothing, and its fire-link bytes, 0 from the AI, become single
+ * fire. Without WC_NET, WC_FLY_IN=x,y,buttons flies the WC_NET_CRAFT craft so, for tests. */
+enum { XW_INPUT_X = 0xc642, XW_INPUT_Y = 0xc64a, XW_BUTTONS = 0xc710, XW_KEY = 0xc63c, XW_FRAME_TIME = 0xc802,
+	XW_BUTTONS_BEFORE = 0xbfd0, XW_ROLL_WAIT = 0xbfd2, XW_VIEW_BUSY = 0xcca2, XW_TYPES = 0x6af6, XW_TYPE_SIZE = 0xe0,
+	XW_TYPE_ENGINES = 0xcfe, XW_THROTTLES = 0x7c, XW_AI_SCRIPT = 0x20, XW_CRAFT_TYPE = 0,
+	XW_SEG_FIRE = 0x29e8, XW_FIRE = 0x79115a, XW_SEG_STEER = 0x2ac1, XW_STEER = 0x791f9e,
+	XW_SEG_TARGET = 0x2c1b, XW_IN_SIGHTS = 0x793596, XW_TARGET_CRAFT = 0x793a56,
+	XW_NEW_FLIGHT = 2000 /* ticks without a flight frame (~7 s): menus, maybe another flight */ };
+static const struct { uint16_t lo, hi; } xw_pilot[] = { { 0xbfb7, 0xbfdc }, { 0xcc8a, 0xcca8 }, { 0xce28, 0xce2c } };
+enum { XW_PILOT_BYTES = (0xbfdc - 0xbfb7) + (0xcca8 - 0xcc8a) + (0xce2c - 0xce28) };
+static uint8_t xfly_pilot[XW_PILOT_BYTES]; /* the friend's player variables between frames */
+static int xfly_slot = -1, xfly_throttle = -1;
+static uint8_t xfly_script;
+
+/* The player's variables out into out, then in from in. */
+static void xw_pilot_swap(uint32_t ds, uint8_t *out, const uint8_t *in)
+{
+	size_t at = 0;
+	for (size_t i = 0; i < sizeof xw_pilot / sizeof *xw_pilot; i++) {
+		const size_t n = xw_pilot[i].hi - xw_pilot[i].lo;
+		if (out) memcpy(out + at, M + ds + xw_pilot[i].lo, n);
+		if (in) memcpy(M + ds + xw_pilot[i].lo, in + at, n);
+		at += n;
+	}
+}
+
+static void xw_be_player(uint32_t ds, int slot)
+{
+	mwr(ds + XW_PLAYER_OBJECT, 2, (uint16_t)(XW_OBJECTS + slot * XW_OBJECT_SIZE));
+	mwr(ds + XW_PLAYER_CRAFT, 2, (uint16_t)(XW_CRAFTS + slot * XW_CRAFT_SIZE));
+	mwr(ds + XW_PLAYER_SLOT, 2, (uint16_t)slot);
+}
+
+/* The friend's controls on their craft, as 2ac1:0004 and 2ac1:058e do the host's. */
+static void xfly_controls(uint32_t ds, int slot, int x, int y, int throttle, int buttons)
+{
+	const uint32_t craft = ds + XW_CRAFTS + slot * XW_CRAFT_SIZE;
+	M[craft + XW_AI_SCRIPT] = 0;
+	for (unsigned i = 0; i < M[craft + XW_LASERS] && i < 8; i++)
+		if (!M[craft + XW_FIRE_LINK + i]) M[craft + XW_FIRE_LINK + i] = 1;
+	if (throttle >= 0 && throttle != xfly_throttle) { /* their lever, as joystick_throttle the host's */
+		const unsigned engines = M[(uint32_t)mrd(ds + XW_TYPES, 2) * 16 + M[craft + XW_CRAFT_TYPE] * XW_TYPE_SIZE + XW_TYPE_ENGINES];
+		for (unsigned i = 0; i < engines && i < 4; i++) mwr(craft + XW_THROTTLES + 2 * i, 2, (uint16_t)(throttle * 0xffff / 100));
+		xfly_throttle = throttle;
+	}
+	uint8_t host[XW_PILOT_BYTES];
+	xw_pilot_swap(ds, host, xfly_pilot);
+	const uint16_t pointers[3] = { (uint16_t)mrd(ds + XW_PLAYER_OBJECT, 2), (uint16_t)mrd(ds + XW_PLAYER_CRAFT, 2), (uint16_t)mrd(ds + XW_PLAYER_SLOT, 2) };
+	const uint16_t input[4] = { (uint16_t)mrd(ds + XW_INPUT_X, 2), (uint16_t)mrd(ds + XW_INPUT_Y, 2), (uint16_t)mrd(ds + XW_BUTTONS, 2), (uint16_t)mrd(ds + XW_KEY, 2) };
+	xw_be_player(ds, slot);
+	mwr(ds + XW_INPUT_X, 2, (uint16_t)(x * 0x78));
+	mwr(ds + XW_INPUT_Y, 2, (uint16_t)(y * 0x32));
+	mwr(ds + XW_BUTTONS, 2, (uint16_t)buttons);
+	mwr(ds + XW_KEY, 2, 0);
+	/* 2ac1:03d4: the shot (button 1 without the others but button 2) */
+	const unsigned now = buttons & 0xf, before = (unsigned)mrd(ds + XW_BUTTONS_BEFORE, 2);
+	if ((now & ~2u) == 1 && !mrd(ds + XW_VIEW_BUSY, 2)) xw_far_call(XW_SEG_FIRE, XW_FIRE, 0, NULL);
+	/* 2ac1:0445: button 2 held alone counts its time; until 4Eh it isn't held (no roll), released before
+	 * that it targets the craft in the sights */
+	const uint16_t frame_time = (uint16_t)mrd(ds + XW_FRAME_TIME, 2);
+	if ((now & 0xe) == 2) {
+		mwr(ds + XW_ROLL_WAIT, 2, (before & 0xe) == 2 ? (uint16_t)(mrd(ds + XW_ROLL_WAIT, 2) + frame_time) : frame_time);
+		mwr(ds + XW_BUTTONS_BEFORE, 2, (uint16_t)buttons);
+		if (mrd(ds + XW_ROLL_WAIT, 2) < 0x4e) mwr(ds + XW_BUTTONS, 2, (uint16_t)(buttons & ~2));
+	} else {
+		if ((before & 0xe) == 2 && mrd(ds + XW_ROLL_WAIT, 2) < 0x4e) {
+			const uint16_t seen = xw_far_call(XW_SEG_TARGET, XW_IN_SIGHTS, 0, NULL);
+			if (seen != 0xffff) xw_far_call(XW_SEG_TARGET, XW_TARGET_CRAFT, 1, &seen);
+		}
+		mwr(ds + XW_BUTTONS_BEFORE, 2, (uint16_t)buttons);
+		mwr(ds + XW_ROLL_WAIT, 2, 0);
+	}
+	xw_far_call(XW_SEG_STEER, XW_STEER, 0, NULL);
+	mwr(ds + XW_PLAYER_OBJECT, 2, pointers[0]);
+	mwr(ds + XW_PLAYER_CRAFT, 2, pointers[1]);
+	mwr(ds + XW_PLAYER_SLOT, 2, pointers[2]);
+	mwr(ds + XW_INPUT_X, 2, input[0]);
+	mwr(ds + XW_INPUT_Y, 2, input[1]);
+	mwr(ds + XW_BUTTONS, 2, input[2]);
+	mwr(ds + XW_KEY, 2, input[3]);
+	xw_pilot_swap(ds, xfly_pilot, host);
+}
+
+/* The friend's view (on their side): a forked copy of the machine where their craft is the player's runs
+ * one frame (to this hook again) with their stick on the emulated joystick, and leaves its picture. */
+static void xview_spawn(uint32_t ds, int slot, int x, int y, int buttons)
+{
+	if (!view) {
+		view = mmap(NULL, sizeof *view, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+		if (view == MAP_FAILED) { view = NULL; return; }
+	}
+	if (view_pid) {
+		int status = 0;
+		if (waitpid(view_pid, &status, WNOHANG) == 0) {
+			if (real_ns() - view_spawned < 1000000000u) return; /* still at it: the next frame */
+			kill(view_pid, SIGKILL);
+			waitpid(view_pid, &status, 0);
+		}
+		if (status && getenv("WC_VIEW_LOG")) fprintf(stderr, "wc: view failed, status %x\n", status);
+		view_pid = 0;
+	}
+	fflush(NULL);
+	const uint64_t before = real_ns();
+	pid_t pid = fork();
+	if (pid < 0) return;
+	if (pid) {
+		view_pid = pid;
+		view_spawned = real_ns();
+		view_fork_ns += view_spawned - before;
+		view_forks++;
+		return;
+	}
+	view_child = xview_child = 1;
+	view_start = wc_icount;
+	void ems_private(void);
+	ems_private();
+	mouse_view_reset();
+	void joystick_view_set(int x, int y, int buttons);
+	joystick_view_set(x * 1000 / 127, y * 1000 / 127, buttons & 2); /* their stick; no shots of the view's own */
+	if (xfly_slot == slot) xw_pilot_swap(ds, NULL, xfly_pilot); /* their target, weapons, rates */
+	else if (mrd(ds + XW_TARGET, 2) == (unsigned)slot) mwr(ds + XW_TARGET, 2, 0xffff); /* the host's: not itself */
+	xw_be_player(ds, slot);
+}
+
+void xfly_hook(void)
+{
+	if (xview_child) { /* a frame on: its picture is on the screen */
+		xview_publish();
+		_exit(0);
+	}
+	if (view_child) return;
+	const uint32_t ds = xw_ds();
+	int x = 0, y = 0, roll = 0, throttle = -1, buttons = 0, flying = 0;
+	if (wc_net_on) {
+		net_frame(pc_now_ns());
+		flying = net_friend(&x, &y, &roll, &throttle, &buttons);
+	} else {
+		const char *in = getenv("WC_FLY_IN");
+		flying = in && sscanf(in, "%d,%d,%d", &x, &y, &buttons) == 3;
+	}
+	char name[40] = "";
+	int slot = xview_slot(ds, name, sizeof name);
+	if (slot == (int)mrd(ds + XW_PLAYER_SLOT, 2)) slot = -1; /* (the host's own) */
+	static int shown = -2;
+	if (slot != shown && (wc_net_join || !wc_net_on || flying)) {
+		const char *craft = net_friend_craft();
+		if (slot >= 0) fprintf(stderr, "wc: %s %s\n", flying ? "the friend flies" : "the friend looks from", name);
+		else if (*craft && shown >= 0) fprintf(stderr, "wc: %s isn't flying any more\n", craft);
+		else if (*craft) fprintf(stderr, "wc: %s isn't flying yet\n", craft);
+		shown = slot;
+	}
+	static uint64_t last_frame;
+	if (ticks - last_frame > XW_NEW_FLIGHT && xfly_slot >= 0 && M[ds + XW_CRAFTS + xfly_slot * XW_CRAFT_SIZE + XW_AI_SCRIPT]) {
+		xfly_slot = -1; /* a new flight: that slot holds a craft of its own (ours has the player's script, 0) */
+		shown = -2;
+	}
+	last_frame = ticks;
+	const int fly = flying ? slot : -1;
+	if (fly != xfly_slot) {
+		if (xfly_slot >= 0 && M[ds + XW_OBJECTS + xfly_slot * XW_OBJECT_SIZE + XW_OBJECT_TYPE]) { /* the AI flies it again */
+			M[ds + XW_CRAFTS + xfly_slot * XW_CRAFT_SIZE + XW_AI_SCRIPT] = xfly_script;
+			if (wc_net_join || !wc_net_on) fprintf(stderr, "wc: the AI flies %s again\n", name);
+		}
+		if (fly >= 0) { /* the player's variables, as the host's now, with no target, lasers, no rates */
+			xfly_script = M[ds + XW_CRAFTS + fly * XW_CRAFT_SIZE + XW_AI_SCRIPT];
+			xw_pilot_swap(ds, xfly_pilot, NULL);
+			static const uint16_t none[] = { 0xbfb8, 0xbfba };
+			static const uint16_t zero[] = { 0xbfc5, 0xbfc6, 0xbfca, 0xbfcb, 0xbfcc, 0xbfcd, 0xbfd0, 0xbfd1, 0xbfd2, 0xbfd3, 0xbfd4, 0xbfd5 };
+			for (size_t i = 0; i < sizeof none / sizeof *none; i++) { xfly_pilot[none[i] - 0xbfb7] = 0xff; xfly_pilot[none[i] + 1 - 0xbfb7] = 0xff; }
+			for (size_t i = 0; i < sizeof zero / sizeof *zero; i++) xfly_pilot[zero[i] - 0xbfb7] = 0;
+		}
+		xfly_slot = fly;
+		xfly_throttle = -1;
+	}
+	if (fly >= 0) xfly_controls(ds, fly, x, y, throttle, buttons);
+	if (slot >= 0 && (wc_net_join || !wc_net_on)) xview_spawn(ds, slot, x, y, buttons);
 }
 
 /* A frame is done (in flight): wait for its slot, keeping devices and interrupts going. */

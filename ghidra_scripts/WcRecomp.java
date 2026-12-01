@@ -1601,8 +1601,9 @@ public class WcRecomp extends GhidraScript {
 		c.append("L_").append(Long.toHexString(at)).append(": TRACE_INS(0x").append(Long.toHexString(at))
 				.append("); /* ").append(ins.getAddress()).append(" ").append(ins.toString().replace("*/", "* /"))
 				.append(" */\n");
-		if (hooks.contains(at)) {
-			hooked.add(at);
+		long hookAt = at >= secLo && at < secHi ? at - secLo + secVirt : at; // hooks name sections' code by virtual address
+		if (hooks.contains(hookAt)) {
+			hooked.add(hookAt);
 			c.append("\twc_hook(0x").append(Long.toHexString(at)).append(");\n");
 		}
 

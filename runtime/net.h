@@ -4,7 +4,7 @@
 #include <time.h>
 
 extern int wc_net_on;   /* WC_NET is set */
-extern int wc_net_join; /* this is the friend's side: they fly the wingman and only watch the rest */
+extern int wc_net_join; /* this is the friend's side */
 
 void net_init(void);    /* before pc_init: reads WC_NET, forces the emulated clock */
 void net_connect(void); /* on the emulation's thread, before the game starts */
@@ -15,10 +15,14 @@ void net_poll(void);    /* regularly on the emulation's thread: runs the lockste
 void net_local_key(uint8_t code);
 int net_capture_mouse(int relative, int x, int y, int buttons);
 int net_capture_joystick(int x, int y, int roll, int buttons);
+int net_capture_throttle(int level);
+int net_capture_invincible(void); /* Cmd+I: the host's switches it on both PCs, the friend's nothing */
 
-/* The friend's controls for this block; 0 when no friend is connected any more. */
+/* The friend's controls for this block; 0 when no friend is connected any more. X-Wing: x, y -127..127 as
+ * the game reads its stick, throttle 0..100 percent or -1 for no lever, fire the buttons (1, 2) as DS:C710h. */
 int net_friend(int *x, int *y, int *roll, int *throttle, int *fire);
 int net_friend_burn(void); /* their afterburner key */
+const char *net_friend_craft(void); /* X-Wing: the craft they fly, WC_NET_CRAFT on their side ("" none) */
 int net_friend_keys(void); /* the keys since the last frame: pc.c steps the stick each frame */
 int net_friend_target(void); /* their target, for their missiles */
 void net_frame(uint64_t slot); /* at each frame's slot: the controls that frame goes by */
@@ -38,6 +42,7 @@ int net_view_pointer(int *x, int *y);
 int net_view_key(void);
 
 time_t net_time(void); /* the same clock on both PCs */
+struct tm *net_localtime(time_t t, struct tm *tm); /* and the same time zone */
 
 /* Provided by pc.c */
 void pc_net_key(uint8_t code);

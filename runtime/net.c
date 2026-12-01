@@ -1,10 +1,11 @@
 /* Two players over UDP. Both PCs run the whole game on the emulated clock (WC_CLOCK=instructions),
  * so the same inputs at the same instruction make the same game; only inputs travel.
- *   WC_NET=host:port        the wing commander: waits for the friend
- *   WC_NET=join:host:port   the friend: flies the wingman, watches everything else
+ *   WC_NET=host:port        the host: plays the game, waits for the friend
+ *   WC_NET=join:host:port   the friend: with WC_NET_CRAFT="RED 2" flies that craft (pc.c xfly_hook), else
+ *                           watches the host's game
  *   WC_NET_DELAY=n          input delay in blocks of 1/30 s (default 3)
- *   WC_NET_WATCH=1          the friend starts by watching the AI fly the wingman; W switches, in flight too
  *   WC_NET_LOSS=percent     drop this share of the packets sent, for testing
+ *   WC_NET_UNPACED=1        both run as fast as they can instead of in real time, for testing
  *   WC_NET_LOG=1            print the machine's hash once a second, to compare two runs
  *   WC_NET_MUTE=1           no sound from this one, with both on one PC
  *   WC_NET_PREDICT=0        the friend's view doesn't run ahead of the game (see pc.c)
@@ -14,6 +15,8 @@
  * so a lost one costs nothing but the wait for the next. The game (and a save) must be the same on
  * both sides, which the handshake checks. */
 #include <arpa/inet.h>
+#include <ctype.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <pthread.h>
@@ -21,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -36,11 +40,11 @@ enum {
 	HASH_EVERY = 30,       /* blocks */
 	SEND_NS = 5000000,     /* repeat at most this often */
 	PEER_GONE_NS = 5000000000u,
-	MAGIC = 0x314e4357,    /* "WCN1" */
+	MAGIC = 0x324e4357,    /* "WCN2" */
 };
 
 enum { P_HELLO = 1, P_WELCOME, P_BLOCKS };
-enum { E_KEY = 1, E_MOUSE, E_MOUSE_MOVE, E_JOYSTICK };
+enum { E_KEY = 1, E_MOUSE, E_MOUSE_MOVE, E_JOYSTICK, E_THROTTLE, E_INVINCIBLE };
 
 struct event { uint8_t type, code; int16_t a, b, c; };
 
@@ -77,6 +81,8 @@ static _Thread_local int applying;
 /* the friend's controls: what they hold now, and what is in force in this block */
 static uint8_t held[128];
 static int stick_x, stick_y, stick_roll, stick_fire;
+static int friend_throttle = -1; /* their throttle lever, 0..1000, -1: none */
+static char friend_craft[17];    /* WC_NET_CRAFT on the friend's side: both PCs know it */
 static struct { int x, y, roll, throttle, fire, watch, burn, keys, target; } in_frame; /* what this frame goes by */
 static uint32_t frame_block; /* the block it goes by */
 static int watch_wanted;
@@ -104,24 +110,59 @@ static uint64_t fnv(uint64_t h, const void *data, size_t n)
 	return h;
 }
 
-/* The game, the save games and the settings that change what the game does. */
+static uint64_t file_hash(uint64_t h, const char *name)
+{
+	extern const char *wc_game_dir;
+	char path[1100], buf[65536];
+	snprintf(path, sizeof path, "%s/%s", wc_game_dir, name);
+	FILE *f = fopen(path, "rb");
+	size_t n;
+	h = fnv(h, f ? "+" : "-", 1);
+	while (f && (n = fread(buf, 1, sizeof buf, f)) > 0) h = fnv(h, buf, n);
+	if (f) fclose(f);
+	return h;
+}
+
+static int by_name(const void *a, const void *b)
+{
+	return strcasecmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* The game, its settings, the pilots and the settings here that change what the game does. Values
+ * that are paths (a sound font, the MT-32's ROMs) count only as set or not. */
 static uint64_t setup_hash(void)
 {
 	extern const char *wc_game_dir;
-	static const char *const env[] = { "WC_CYCLES", "WC_FPS", "WC_SB", "WC_EMS", "WC_MT32", "WC_GM", "WC_JOYSTICK", "WC_LOAD_SEG" };
-	const char *files[] = { wc_program.exe, "WINGCMDR.CFG", "GAMEDAT/SAVEGAME.WLD" };
+	static const char *const env[] = { "WC_CYCLES", "WC_SB", "WC_EMS", "WC_JOYSTICK", "WC_LOAD_SEG", "WC_INVINCIBLE",
+		"WC_MISSION_PATCHES", "WC_TARGET_SHIELDS" };
+	static const char *const set[] = { "WC_MT32", "WC_GM" };
+	const char *files[] = { wc_program.exe, "OPTIONS.CFG", "SETMUSE.INI", "LANDRU.CFG" };
 	uint64_t h = 0xcbf29ce484222325u;
-	for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
-		char path[1100], buf[65536];
-		snprintf(path, sizeof path, "%s/%s", wc_game_dir, files[i]);
-		FILE *f = fopen(path, "rb");
-		size_t n;
-		while (f && (n = fread(buf, 1, sizeof buf, f)) > 0) h = fnv(h, buf, n);
-		if (f) fclose(f);
+	for (size_t i = 0; i < sizeof files / sizeof *files; i++) h = file_hash(h, files[i]);
+	DIR *d = opendir(wc_game_dir); /* every pilot: the registration lists them */
+	char *pilots[256];
+	size_t count = 0;
+	for (struct dirent *e; d && (e = readdir(d)) && count < sizeof pilots / sizeof *pilots;) {
+		size_t len = strlen(e->d_name);
+		if (len > 4 && !strcasecmp(e->d_name + len - 4, ".plt")) pilots[count++] = strdup(e->d_name);
+	}
+	if (d) closedir(d);
+	qsort(pilots, count, sizeof *pilots, by_name);
+	for (size_t i = 0; i < count; i++) {
+		char upper[256];
+		size_t j = 0;
+		for (; pilots[i][j] && j < sizeof upper - 1; j++) upper[j] = (char)toupper((unsigned char)pilots[i][j]);
+		upper[j] = 0;
+		h = file_hash(fnv(h, upper, j + 1), pilots[i]);
+		free(pilots[i]);
 	}
 	for (size_t i = 0; i < sizeof env / sizeof *env; i++) {
 		const char *e = getenv(env[i]);
 		h = fnv(h, e ? e : "-", strlen(e ? e : "-") + 1);
+	}
+	for (size_t i = 0; i < sizeof set / sizeof *set; i++) {
+		const char *e = getenv(set[i]);
+		h = fnv(h, e && *e && strcmp(e, "0") ? "+" : "-", 1);
 	}
 	return h;
 }
@@ -177,15 +218,32 @@ static void send_packet(const void *data, size_t n)
 	sendto(sock, data, n, 0, (struct sockaddr *)&peer, peer_len);
 }
 
-static void send_small(uint8_t type, uint64_t a, uint64_t b)
+static void send_small(uint8_t type, uint64_t a, uint64_t b, uint64_t c)
 {
-	uint8_t p[21];
+	uint8_t p[29];
 	uint32_t magic = MAGIC;
 	memcpy(p, &magic, 4);
 	p[4] = type;
 	memcpy(p + 5, &a, 8);
 	memcpy(p + 13, &b, 8);
+	memcpy(p + 21, &c, 8);
 	send_packet(p, sizeof p);
+}
+
+/* What the host decides for both: its time zone (DOS's clock is local time) and whether the game has a
+ * joystick (the window's, when it first looks). */
+static long utc_offset;
+enum { WELCOME_STICK = 1 };
+
+static uint64_t welcome_flags(void)
+{
+	int joystick_present(void);
+	return (uint64_t)(int64_t)utc_offset << 8 | (joystick_present() ? WELCOME_STICK : 0);
+}
+
+static void welcome(void)
+{
+	send_small(P_WELCOME, (uint64_t)time_base, setup_hash(), welcome_flags());
 }
 
 /* Handshake: the friend says hello with their setup's hash; the host answers with the time. */
@@ -195,41 +253,60 @@ void net_connect(void)
 	const uint64_t mine = setup_hash();
 	uint8_t p[MAX_PACKET];
 	uint64_t last = 0;
+	if (wc_net_join) {
+		const char *craft = getenv("WC_NET_CRAFT");
+		if (craft) snprintf(friend_craft, sizeof friend_craft, "%s", craft);
+	}
 	fprintf(stderr, wc_net_join ? "wc: net: joining\n" : "wc: net: waiting for your friend\n");
 	for (;;) {
 		struct sockaddr_storage from;
 		socklen_t from_len = sizeof from;
 		ssize_t n = recvfrom(sock, p, sizeof p, 0, (struct sockaddr *)&from, &from_len);
 		uint32_t magic = 0;
-		if (n >= 21) memcpy(&magic, p, 4);
+		if (n >= 29) memcpy(&magic, p, 4);
 		if (magic == MAGIC) {
-			uint64_t a, b;
+			uint64_t a, b, c;
 			memcpy(&a, p + 5, 8);
 			memcpy(&b, p + 13, 8);
+			memcpy(&c, p + 21, 8);
 			if (!wc_net_join && p[4] == P_HELLO) {
+				memcpy(friend_craft, &b, 8);
+				memcpy(friend_craft + 8, &c, 8);
+				friend_craft[16] = 0;
 				memcpy(&peer, &from, from_len);
 				peer_len = from_len;
 				have_peer = 1;
-				if (!time_base) time_base = time(NULL);
-				send_small(P_WELCOME, (uint64_t)time_base, mine);
-				if (a != mine) fail("your friend's game, save or settings differ from yours");
+				if (!time_base) {
+					time_base = time(NULL);
+					struct tm tm;
+					localtime_r(&time_base, &tm);
+					utc_offset = tm.tm_gmtoff;
+				}
+				welcome();
+				if (a != mine) fail("your friend's game, pilots or settings differ from yours");
 				break;
 			}
 			if (wc_net_join && p[4] == P_WELCOME) {
-				if (b != mine) fail("the host's game, save or settings differ from yours");
+				if (b != mine) fail("the host's game, pilots or settings differ from yours");
 				time_base = (time_t)a;
+				utc_offset = (long)((int64_t)c >> 8);
+				void joystick_set_present(int on);
+				joystick_set_present((c & WELCOME_STICK) != 0);
 				break;
 			}
 		}
 		uint64_t now = mono_ns();
 		if (wc_net_join && now - last > 100000000u) {
-			send_small(P_HELLO, mine, 0);
+			uint64_t name[2];
+			memcpy(name, friend_craft, sizeof name);
+			send_small(P_HELLO, mine, name[0], name[1]);
 			last = now;
 		}
 		usleep(1000);
 	}
-	fprintf(stderr, "wc: net: connected, %s, input delay %d ms\n", wc_net_join ? "you fly the wingman" : "you are the commander",
+	fprintf(stderr, "wc: net: connected, %s, input delay %d ms\n", wc_net_join ? "you are the friend" : "you are the host",
 		delay_blocks * 1000 / 30);
+	if (*friend_craft) fprintf(stderr, "wc: net: the friend flies %s\n", friend_craft);
 	last_heard_ns = mono_ns();
 	for (uint32_t b = 0; b < (uint32_t)delay_blocks; b++) { /* nobody can have done anything by then */
 		local[b].number = b;
@@ -273,7 +350,7 @@ static void receive(void)
 		memcpy(&magic, p, 4);
 		if (magic != MAGIC) continue;
 		if (p[4] == P_HELLO) { /* our welcome got lost: it is sent again */
-			send_small(P_WELCOME, (uint64_t)time_base, setup_hash());
+			welcome();
 			continue;
 		}
 		if (p[4] != P_BLOCKS) continue;
@@ -316,9 +393,9 @@ static void pump(void)
 	}
 }
 
-static int clamp8(int v)
+static int clamp127(int v)
 {
-	return v < -8 ? -8 : v > 8 ? 8 : v;
+	return v < -127 ? -127 : v > 127 ? 127 : v;
 }
 
 /* The keys down, or pressed since the last block, that go by the frame, as NET_KEY_* bits. */
@@ -365,10 +442,6 @@ static void friend_event(const struct event *e)
 {
 	switch (e->type) {
 	case E_KEY:
-		if (e->code == 0x11 && !held[0x11]) { /* W: the AI flies, or they do */
-			watch_wanted = !watch_wanted;
-			if (!ahead_saving) fprintf(stderr, "wc: net: %s\n", watch_wanted ? "watching the wingman fly" : "you fly the wingman");
-		}
 		held[e->code & 0x7f] = !(e->code & 0x80);
 		if (!(e->code & 0x80)) {
 			steer_seen |= steer_bits(e->code);
@@ -382,28 +455,29 @@ static void friend_event(const struct event *e)
 		mouse_event(mouse.x + e->a, mouse.y + e->b, e->code);
 		break;
 	case E_JOYSTICK:
-		stick_x = e->a * 8 / 1000;
-		stick_y = -e->b * 8 / 1000; /* stick forward is the up arrow */
-		stick_roll = e->c * 8 / 1000;
-		stick_fire = e->code & 1;
+		stick_x = e->a * 127 / 1000; /* X-Wing's stick, -7Fh..7Fh as the game reads it (DS:703C/703E) */
+		stick_y = e->b * 127 / 1000;
+		stick_roll = e->c * 127 / 1000;
+		stick_fire = e->code & 3; /* both buttons */
+		break;
+	case E_THROTTLE:
+		friend_throttle = e->a;
 		break;
 	}
 }
 
 static void friend_controls(struct block *s)
 {
-	int x = stick_x, y = stick_y;
-	if (mouse.moved) pc_mouse_stick(mouse.x, mouse.y, &x, &y);
-	s->x = (int8_t)clamp8(x);
-	s->y = (int8_t)clamp8(y);
-	s->roll = (int8_t)clamp8(stick_roll);
+	s->x = (int8_t)clamp127(stick_x);
+	s->y = (int8_t)clamp127(stick_y);
+	s->roll = (int8_t)clamp127(stick_roll);
 	int keys = steer_seen;
 	for (int code = 0; code < 128; code++) if (held[code]) keys |= steer_bits((uint8_t)code);
 	s->keys = (uint8_t)keys;
 	s->target = (int8_t)pc_view_target();
-	s->throttle = (int8_t)(held[0x0d] ? 1 : held[0x0c] ? -1 : 0);
-	const int fire = held[0x39] || stick_fire || (mouse.buttons & 3) == 1;
-	s->fire = (uint8_t)(fire | (watch_wanted ? 2 : 0) | (held[0x0f] || mouse.burn ? 4 : 0));
+	s->throttle = (int8_t)(friend_throttle < 0 ? -1 : friend_throttle / 10); /* percent */
+	const int fire = held[0x39] || (stick_fire & 1) || (mouse.buttons & 3) == 1;
+	s->fire = (uint8_t)(fire | (watch_wanted ? 2 : 0) | (stick_fire & 2 ? 4 : 0)); /* 4: the stick's button 2 */
 }
 
 static void commit_local(uint32_t number, uint64_t hash, uint32_t hash_block)
@@ -441,6 +515,8 @@ static void apply(const struct block *commander)
 		case E_MOUSE: pc_mouse(e->a, e->b, e->code); break;
 		case E_MOUSE_MOVE: pc_mouse_move(e->a, e->b, e->code); break;
 		case E_JOYSTICK: pc_joystick(e->a, e->b, e->c, e->code); break;
+		case E_THROTTLE: pc_throttle(e->a); break;
+		case E_INVINCIBLE: pc_invincible(1); break;
 		}
 	}
 	applying = 0;
@@ -472,8 +548,8 @@ void net_poll(void)
 			pump();
 			if (remote[b % RING].number == b && remote[b % RING].valid) break;
 			if (mono_ns() - last_heard_ns > PEER_GONE_NS) {
-				if (wc_net_join) fail("the commander has gone");
-				fprintf(stderr, "wc: net: your friend has gone; the AI flies the wingman again\n");
+				if (wc_net_join) fail("the host has gone");
+				fprintf(stderr, "wc: net: your friend has gone\n");
 				peer_gone = 1;
 				break;
 			}
@@ -550,6 +626,29 @@ int net_capture_joystick(int x, int y, int roll, int buttons)
 	return 1;
 }
 
+int net_capture_throttle(int level)
+{
+	if (!wc_net_on || applying) return 0;
+	local_event((struct event){ .type = E_THROTTLE, .a = (int16_t)level }, 1);
+	return 1;
+}
+
+int net_capture_invincible(void)
+{
+	if (!wc_net_on || applying) return 0;
+	if (wc_net_join) fprintf(stderr, "wc: net: only the host switches invincibility\n");
+	else local_event((struct event){ .type = E_INVINCIBLE }, 0);
+	return 1;
+}
+
+/* DOS's local time, on both PCs the host's. */
+struct tm *net_localtime(time_t t, struct tm *tm)
+{
+	if (!wc_net_on) return localtime_r(&t, tm);
+	t += utc_offset;
+	return gmtime_r(&t, tm);
+}
+
 /* At each frame's slot. The frame goes by the friend's block at that time: not whatever was in force
  * when the game read it, since the blocks and the frames meet within a millisecond here and interrupts
  * decide on which side. By its number, the friend's view can work out the same (net_ahead). */
@@ -568,7 +667,7 @@ void net_frame(uint64_t slot)
 	in_frame.y = s->y;
 	in_frame.roll = s->roll;
 	in_frame.throttle = s->throttle;
-	in_frame.fire = s->fire & 1;
+	in_frame.fire = (s->fire & 1) | (s->fire & 4 ? 2 : 0); /* the buttons, as X-Wing's DS:C710h */
 	in_frame.watch = (s->fire & 2) != 0;
 	in_frame.burn = (s->fire & 4) != 0;
 	in_frame.target = s->target;
@@ -635,6 +734,16 @@ int net_view_key(void)
 	}
 	pthread_mutex_unlock(&pending_lock);
 	return key;
+}
+
+/* The craft the friend flies (WC_NET_CRAFT on their side), "" for none. */
+const char *net_friend_craft(void)
+{
+	if (!wc_net_on) {
+		const char *e = getenv("WC_NET_CRAFT");
+		return e ? e : "";
+	}
+	return friend_craft;
 }
 
 int net_friend_burn(void)

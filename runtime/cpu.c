@@ -349,8 +349,13 @@ void wc_hook(uint32_t at)
 		joystick_roll(wc_program.roll);
 		view_rates();
 	}
-	else {
-		friend_hook(at);
+	else if (at == 0x7c12e6) { /* cli.ts hooks: X-Wing's laser lights */
+		void xview_hook(void);
+		xview_hook();
+	}
+	else if (at == 0x78071c) { /* X-Wing's flight frame, before the player's input routine */
+		void xfly_hook(void);
+		xfly_hook();
 	}
 }
 

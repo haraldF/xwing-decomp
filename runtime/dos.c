@@ -455,8 +455,7 @@ static void find_next(void)
 		if (!fcb_match(pattern, fcb) || stat(path, &st) < 0) continue;
 		if (S_ISDIR(st.st_mode) && !(attr & 0x10)) continue;
 		struct tm tm;
-		time_t mtime = wc_net_on ? net_time() : st.st_mtime;
-		localtime_r(&mtime, &tm);
+		net_localtime(wc_net_on ? net_time() : st.st_mtime, &tm);
 		mwr(dta + 0x15, 1, S_ISDIR(st.st_mode) ? 0x10 : 0x20);
 		mwr(dta + 0x16, 2, tm.tm_hour << 11 | tm.tm_min << 5 | tm.tm_sec / 2);
 		mwr(dta + 0x18, 2, (tm.tm_year - 80) << 9 | (tm.tm_mon + 1) << 5 | tm.tm_mday);
@@ -716,8 +715,7 @@ static void dos(uint32_t at)
 		mwr(AL * 4 + 2, 2, DS);
 		break;
 	case 0x2a: { /* get date */
-		time_t t = net_time();
-		struct tm *tm = localtime(&t);
+		struct tm tm_buf, *tm = net_localtime(net_time(), &tm_buf);
 		wr(R_CX, 2, tm->tm_year + 1900);
 		wr(R_DH, 1, tm->tm_mon + 1);
 		wr(R_DL, 1, tm->tm_mday);
@@ -725,8 +723,7 @@ static void dos(uint32_t at)
 		break;
 	}
 	case 0x2c: { /* get time */
-		time_t t = net_time();
-		struct tm *tm = localtime(&t);
+		struct tm tm_buf, *tm = net_localtime(net_time(), &tm_buf);
 		wr(R_CH, 1, tm->tm_hour);
 		wr(R_CL, 1, tm->tm_min);
 		wr(R_DH, 1, tm->tm_sec);
@@ -964,7 +961,7 @@ static uint64_t bios_ticks(void)
 		ts.tv_sec = net_time();
 		ts.tv_nsec = 0;
 	}
-	struct tm *tm = localtime(&ts.tv_sec);
+	struct tm tm_buf, *tm = net_localtime(ts.tv_sec, &tm_buf);
 	double secs = tm->tm_hour * 3600 + tm->tm_min * 60 + tm->tm_sec + ts.tv_nsec / 1e9;
 	return (uint64_t)(secs * 1193180.0 / 65536.0);
 }

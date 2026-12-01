@@ -166,6 +166,30 @@ static int go_shared(void)
 }
 #endif
 
+/* X-Wing's friend view (pc.c) runs on in a forked copy of the machine. The store, the upper memory and
+ * the HMA are a file both share: the copy gets a file of its own with the same contents, mapped where the
+ * old one was, so that nothing it does reaches the game. */
+void ems_private(void)
+{
+#ifndef __EMSCRIPTEN__
+	if (!shared) return;
+	char path[] = "/tmp/wc-ems-XXXXXX";
+	int fd = mkstemp(path);
+	if (fd < 0) _exit(1);
+	unlink(path);
+	size_t size = (size_t)(PAGES + JEMM_PHYS + HMA_PAGES) * PAGE;
+	for (size_t done = 0; done < size;) {
+		ssize_t n = write(fd, store + done, size - done);
+		if (n <= 0) _exit(1);
+		done += (size_t)n;
+	}
+	if (mmap(store, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) == MAP_FAILED) _exit(1);
+	close(shared_fd);
+	shared_fd = fd;
+	remap_upper();
+#endif
+}
+
 /* Put store page s (or nothing) into physical page p. */
 static void map(int p, uint16_t s)
 {

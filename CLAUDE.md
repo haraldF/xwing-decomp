@@ -15,7 +15,7 @@ VGA, mouse, joystick, EMS, AdLib, MT-32, Sound Blaster, SDL3 window) and the CLI
 records the Ghidra real-mode bugs and the runtime's design: read it. Only what differs is here.
 Not carried over: Borland's Function ID and runtime naming (WcFid, WcRuntime), the decompiled C
 export (WcDecompile is copied but not run), the mission tool, the turrets; `net.c` (WC1's two-player
-mode) is still linked but inert without `WC_NET`, and the web page isn't set up for X-Wing yet.
+mode) is adapted (see "Two players"), and the web page isn't set up for X-Wing yet.
 
 Never commit game files or anything derived from their bytes: `BWING.EXE`, `*.OVL`, `IMUSE.ENG`,
 `*.MDR`/`*.WDR`, `*.LFD`, the CD image, captured driver images, `image.bin`/`relocs.bin`, screenshots,
@@ -416,6 +416,86 @@ saves. Everything under `out/` is generated and ignored.
   (groups at CAh), 94h bytes per group (name +0, cargo +10h, type +32h (1-based), IFF +34h (0: by type),
   craft +38h, points +48h: 7 X, 7 Y, 7 Z, 7 used; 160 = 1 km, 256 units in flight memory each), from
   MikeG621/Platform's Mission_XWING95.txt; in flight the mission is at segment DGROUP:[6AF4h] + 1Ah.
+
+## Two players (runtime/net.c)
+
+- wc-decomp's lockstep: both PCs run the whole game on the instruction clock (WC_CLOCK=instructions, 20000
+  a ms, paced to real time), only inputs travel (UDP, blocks of 1/30 s, carried out `WC_NET_DELAY` blocks
+  later on both), and a hash of the first 640 KB and the registers is compared every second (WC_NET_LOG=1
+  prints them). `WC_NET=host:port` plays, `WC_NET=join:host:port` connects; with `WC_NET_CRAFT="RED 1"` the
+  friend flies that craft with their stick, buttons and throttle lever, and sees from it (steps 1-3 of: watch,
+  the view from a chosen craft, flying it instead of the AI, its keys).
+  WC1's friend controls and view (pc.c friend_hook, view_spawn) hang on its frame copy (pc_frame), which
+  X-Wing never calls, so they stay idle.
+- What would have made the two games differ, now decided once for both: the throttle lever and Cmd+I wrote
+  game memory from the local stick and keyboard (they are net events now: E_THROTTLE, E_INVINCIBLE; the
+  friend's Cmd+I does nothing); whether the game has a joystick (`host_has_joystick`, the host's goes in the
+  welcome packet); DOS's local time (localtime: the host's UTC offset goes in the welcome too,
+  `net_localtime`). The handshake compares BWING.EXE, OPTIONS.CFG, SETMUSE.INI, LANDRU.CFG, every *.PLT
+  and the settings that change the game (WC_CYCLES, WC_INVINCIBLE, WC_MISSION_PATCHES, WC_TARGET_SHIELDS,
+  whether WC_GM/WC_MT32 are on, ...). EMS's mmap file is per process (mkstemp + unlink), the warp is off
+  on the instruction clock.
+- Checked headless with two processes on one Mac (copies of the test folder, WC_NET_UNPACED=1 runs both as
+  fast as they can, WC_NET_MUTE=1): the proving route with throttle moves, 811 hashes alike and the same
+  instruction count at the end; again with WC_GM=1 and the friend in TZ=Asia/Tokyo. A pilot more on one
+  side is refused at the handshake.
+- Step 2, the friend's view: `WC_NET_CRAFT="RED 1"` on the friend's side (also without WC_NET: looking from
+  another craft alone, for tests). Each flight frame (first at INT 33h AX=0Bh, now at the hook of step 3)
+  pc.c forks; the copy makes that craft the player's (DGROUP:[BFACh] object, [BFAEh] craft record, [BFB0h]
+  slot), runs to the next frame, puts VGA memory into the shared picture WC1's view used (vga.c shows it) and
+  ends. The
+  ship type [BFB5h] stays the host's: the cockpit's pictures are loaded for it at launch, so a friend in an
+  A-wing looks through the host's B-wing cockpit. Names as the targeting computer prints them (section 23,
+  48cc:0114): the group's name (mission segment DGROUP:[6AF4h], 94h bytes a group from 00E8h), then, when the
+  group has more than one craft ([6B18h]:0120h + 94h * group), craft+6Eh + 1. Tour I mission 1: the player is
+  RED 2.
+- The copy must not write into the game: X-Wing's EMS, upper memory (VGA) and HMA are one shared file
+  (ems.c), so the copy first writes it to a new file and maps that in its place (`ems_private`, 8.6 MB).
+- Moving only those three pointers drew horizontal bands of garbage over the cockpit (the same with a craft of
+  the player's type). Found with WC_WATCH on a garbled pixel (A000h memory, X-Wing draws there; a dump had the
+  frame nowhere else): the laser lights (section 23, 48ed:0146) draw each laser from its fire-link byte,
+  craft+C3h + n (1 single, 2 dual, 3 quad for the player), which the AI sets to 0 while it isn't firing (its
+  per-craft routine 21b8:0180, a handler at 25f8:0a0c); for 0 the routine takes a state from a local never
+  set, and a sprite index from it. The garbage, drawn into the cockpit picture, stays. Setting the bytes from
+  AX=0Bh doesn't help (the AI runs after it), so cli.ts `hooks` makes the generator call wc_hook() at 7c12e6,
+  where pc.c `xview_hook` sets 0s to 1 in the view's copy. WcRecomp compared hooks with Ghidra's link
+  addresses; it now takes sections' virtual ones. wc_hook no longer falls through to WC1's friend_hook.
+- Checked headless: Tour I mission 1 host and friend (RED 1) in lockstep, 824 hashes alike, 733 views;
+  B-wing mission 3 from BLUE 7 (A-wing).
+- Step 3, the friend flies: the flight frame (section 22, main loop 1920:06ae..077d) calls the player's input
+  routine 2ac1:0004 at 1920:071c (the stick into C642h = x * 78h, C64Ah = y * 32h, C710h the buttons, the key
+  into [C63Ch], the flight recorder's record of those, button combinations as keys, the shot, button 2's
+  timing, then 2ac1:058e: key commands and the steering, which turns the object's angles at +1Ch/+1Eh/+20h
+  through [BFAEh]/[BFB0h]); then the AI loop (1920:0745, 21b8:0180 for each craft: a small script per craft,
+  craft+20h its index into DS:18BAh; the player's, 0, ends at once), then the motion of every object
+  (1920:0767, 2145:000e) and the drawing. Found by watching the angle words of the player and an AI wingman.
+- cli.ts hooks 78071c: pc.c `xfly_hook` runs, before the host's pass, the same for the friend's craft (on both
+  PCs, from the friend's block, `net_frame` at that emulated moment): the player's pointers moved to it, the
+  friend's stick in C642h/C64Ah/C710h, no key, the player's own variables swapped with the friend's copy
+  (`xw_pilot`: BFB7h-BFDBh target, weapon, rates, button timing, cockpit toggles; CC8Ah-CCA7h camera and view;
+  CE28h the message), the shot (29e8:04da, when C710h without bit 1 is 1 and [CCA2h] is 0), button 2's timing
+  and tap-to-target (2c1b:05e6, 2c1b:0aa6), then 2ac1:058e. The host's own pass right after rewrites its scratch
+  values (CE18h.., C2B4h.., 5EC2h, CC7Ch change in the friend's pass); world state the friend changes (bolt
+  objects, the per-object words at C650h.., sounds at D34xh) stays. The craft's AI script becomes 0 (the
+  original back when the friend watches or leaves) and its fire-link bytes 1 (single): the weapon routine
+  29e8:0608 switches on craft+C3h + laser, and the AI's 0 fires nothing. Their throttle lever writes the
+  craft's engine words (+7Ch, the count at type * E0h + CFEh in segment DGROUP:[6AF6h]). A new flight (no flight
+  frame for 2000 ticks and the slot's craft has a script of its own) takes over afresh.
+- Calling game routines from the runtime: pc.c `xw_far_call` pushes a far return to CS:0000 and the same
+  linear address on the shadow return stack. WC1's overlay_call pushed none, so the generated RETF, finding
+  its return address not on the shadow stack, ran CS:0000 (X-Wing ended with "Error! Not Enough Memory!").
+- net.c for X-Wing: the friend's stick as the game reads one (-127..127, not WC1's -8..8, y not inverted),
+  button 2 in the block's fire bits (4), their throttle lever (E_THROTTLE) in percent, and the craft's name
+  in the hello packet, so that the host flies it too. The view's copy now forks at the same hook and runs a
+  whole frame with the friend's stick on the emulated joystick (`joystick_view_set`) and their player
+  variables. Without WC_NET, `WC_FLY_IN=x,y,buttons` flies the WC_NET_CRAFT craft with a fixed input (tests).
+- Checked headless: Tour I mission 1 in lockstep, the friend flying RED 1 (stick moves, fire, button 2, throttle
+  30%: their view showed speed 28), 824 hashes alike; alone, RED 1 turning, climbing and firing (a shot every
+  ~19 frames), BLUE 7 (A-wing) in B-wing mission 3. There the host, sitting still, was shot to pieces by TIEs
+  the AI's A-wing would have killed: the escort was busy flying circles.
+- Not yet: the friend's keys (throttle keys, weapons, targeting, shields: their pass gets no key, [C63Ch] 0) and
+  mouse; the flight recorder records only the host's input (the friend's craft would fly straight in the
+  film); the cockpit is the host's ship type's.
 
 ## Mouse (runtime/mouse.c, host_sdl.c)
 

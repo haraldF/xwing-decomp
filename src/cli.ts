@@ -60,6 +60,11 @@ const scriptPath = path.join(root, "ghidra_scripts");
 const projectName = "XW";
 const recompDir = path.join(out, "recomp");
 const entriesFile = path.join(root, "entries.txt"); // kept in the repository
+// Instructions the generated code calls wc_hook() before (cpu.c), hex code addresses: section 23's laser lights
+// (48ed:0146), where the friend's view makes its craft's fire-link bytes what the cockpit expects (pc.c xview_hook);
+// the flight frame's call of the player's input routine (section 22, 1920:071c), where the friend flies their
+// craft and their view forks (pc.c xfly_hook).
+const hooks = ["7c12e6", "78071c"].join(",");
 const bin = path.join(out, "bin", "xwing");
 
 interface ManifestSegment { seg: number; size: number; minOff: number; kind: "code" | "data"; name: string }
@@ -286,12 +291,12 @@ function generateTarget(t: Target): Promise<void> {
   const recomp = ["-noanalysis", "-readOnly", "-scriptPath", scriptPath, "-postScript", "WcRecomp.java"];
   switch (t.kind) {
     case "main":
-      return generate([projectDir, projectName, "-process", game.exe, ...recomp, manifestsDir, recompDir, entriesFile, "sweep"],
+      return generate([projectDir, projectName, "-process", game.exe, ...recomp, manifestsDir, recompDir, entriesFile, hooks, "sweep"],
         [path.join(recompDir, "summary.json")], game.exe);
     case "section": {
       const name = sectionName(t.index);
       return generate([projectDir, `${projectName}/sections`, "-process", `${name}.EXE`, ...recomp, manifestsDir, recompDir,
-        entriesFile, "sweep"], [path.join(recompDir, `summary_${name.toLowerCase()}.json`)], targetName(t));
+        entriesFile, hooks, "sweep"], [path.join(recompDir, `summary_${name.toLowerCase()}.json`)], targetName(t));
     }
     case "driver":
       return generate([projectDir, `${projectName}/loaded`, "-process", t.driver.file, ...recomp, "driver", recompDir,
@@ -314,7 +319,7 @@ async function doRecomp(targets?: Target[]): Promise<void> {
       projectDir, `${projectName}/sections`,
       "-process", "-noanalysis", "-readOnly",
       "-scriptPath", scriptPath,
-      "-postScript", "WcRecomp.java", manifestsDir, recompDir, entriesFile, "sweep",
+      "-postScript", "WcRecomp.java", manifestsDir, recompDir, entriesFile, hooks, "sweep",
     ], m.sections.map((s) => path.join(recompDir, `summary_${sectionName(s.index).toLowerCase()}.json`)), "the sections");
     for (const d of readDrivers()) await generateTarget({ kind: "driver", driver: d });
   }

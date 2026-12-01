@@ -52,6 +52,15 @@ void joystick_view_reset(void)
 	atomic_store(&stick_buttons, 0);
 }
 
+/* X-Wing's friend view (pc.c): their stick (-1000..1000) and buttons, not the host's. */
+void joystick_view_set(int x, int y, int buttons)
+{
+	atomic_store(&stick_x, clamp(x));
+	atomic_store(&stick_y, clamp(y));
+	atomic_store(&stick_roll, 0);
+	atomic_store(&stick_buttons, buttons);
+}
+
 /* Decided when the game first reads the port: WC_JOYSTICK=0 none, =1 always; otherwise when the host
  * has a joystick or controller then (headless: always, for WC_KEYS). X-Wing asks for a calibration after
  * the intro whenever a stick is there, so without one the emulated stick stays away. */
@@ -63,6 +72,17 @@ static int is_present(void)
 		if (wc_trace) fprintf(stderr, "wc: joystick: %s\n", present ? "there" : "none");
 	}
 	return present;
+}
+
+int joystick_present(void)
+{
+	return is_present();
+}
+
+/* With a friend, the host's decision (net.c). */
+void joystick_set_present(int on)
+{
+	present = on;
 }
 
 void joystick_out(void)
@@ -111,6 +131,7 @@ static _Atomic int throttle_level = -1;
 
 void pc_throttle(int level)
 {
+	if (net_capture_throttle(level)) return;
 	atomic_store(&throttle_level, level < 0 ? -1 : level > 1000 ? 1000 : level);
 }
 
@@ -182,6 +203,7 @@ int pc_invincible(int toggle)
 		const char *e = getenv("WC_INVINCIBLE");
 		on = e && *e && strcmp(e, "0");
 	}
+	if (toggle && net_capture_invincible()) toggle = 0; /* with a friend: when it is due on both PCs */
 	if (toggle) {
 		on = !on;
 		fprintf(stderr, "wc: invincible %s (WC_INVINCIBLE)\n", on ? "on" : "off");

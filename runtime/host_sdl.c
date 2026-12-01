@@ -121,7 +121,7 @@ static void show_speed(void)
 	if (pc_invincible(0)) snprintf(title + strlen(title), sizeof title - strlen(title), ", invincible");
 	if (wc_net_on) {
 		char named[300];
-		snprintf(named, sizeof named, "%s - %s", wc_net_join ? "Wingman" : "Commander", title);
+		snprintf(named, sizeof named, "%s - %s", wc_net_join ? "Friend" : "Host", title);
 		SDL_SetWindowTitle(window, named);
 		return;
 	}
