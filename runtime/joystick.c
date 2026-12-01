@@ -152,22 +152,25 @@ int joystick_shield_taps(void)
 	return setting == SHIELDS_EVEN ? 3 : (SHIELDS_EVEN - setting + 3) % 3;
 }
 
-/* Invincibility (WC_INVINCIBLE=1, Cmd+I in the window), for the player and the wingmen. In flight the
+/* Invincibility (WC_INVINCIBLE=1, Cmd+I in the window), for the player and friendly starfighters. In flight the
  * craft are 28 records of 170h bytes at DGROUP:7046h, one per slot of the object table at DGROUP:9886h
  * (54h bytes, +2 the craft type plus one, 0: free; slots 0-27 are craft, the class ranges at DGROUP:2602h);
  * the player's is DGROUP:[BFAEh], slot [BFB0h] (section 22, 2722:1492). A craft's +0 is its type, +5 its
- * flight group (the mission's, [D9F8h] when it is created, 2722:1588): the wingmen are the other live
- * craft of the player's group. A hit (section 22, 1e65:1cb0) comes off the shield of the side hit
+ * flight group (the mission's, [D9F8h] when it is created, 2722:1588). Protected besides the player: every
+ * live starfighter of the player's side (the user's wish, first only the wingmen, then the escorts too):
+ * object +1 is the class (0 starfighters, X/Y/A/B-wings and TIEs; 3 transports, containers; 4 the
+ * frigate), +31h the side (0 Rebel, 1 Imperial). A hit (section 22, 1e65:1cb0) comes off the shield of the side hit
  * (craft+B6h front, +B8h rear) while that is larger than the damage; the rest goes to the hull's damage
  * (+94h; destroyed at the hull's strength, +96h), and may knock out a system (a bit of +9Ah or +9Bh
  * cleared). So once a frame in flight their shields are topped up to their type's full charge (the type
  * table at segment DGROUP:[6AFAh], E0h bytes per type: +D02h front, +D04h rear; 2500 each in an X-wing,
- * whose hull is 700): the player's each side, a wingman's in total (the AI keeps it all in front, X-wing
+ * whose hull is 700): the player's each side, another's in total (the AI keeps it all in front, X-wing
  * 5000/0); the hull's damage at 0 and the systems as they were when first seen (switched on later, it
  * repairs them). A single hit can be larger than a shield (damage up to 7FFCh), and the hull is checked
  * right after it: the hull's strength is FFFFh meanwhile (put back when switched off). */
 enum { CRAFT_SLOTS = 28, CRAFTS = 0x7046, CRAFT_SIZE = 0x170, OBJECTS = 0x9886, OBJECT_SIZE = 0x54,
-	OBJECT_TYPE = 2, CRAFT_TYPE = 0, CRAFT_GROUP = 5, CRAFT_TYPES = 0x6afa, TYPE_SIZE = 0xe0,
+	OBJECT_TYPE = 2, OBJECT_CLASS = 1, OBJECT_SIDE = 0x31, STARFIGHTER = 0, CRAFT_TYPE = 0,
+	CRAFT_TYPES = 0x6afa, TYPE_SIZE = 0xe0,
 	TYPE_SHIELDS = 0xd02, HULL_DAMAGE = 0x94, HULL = 0x96, SYSTEMS = 0x9a, SHIELDS = 0xb6 };
 
 static _Atomic int invincible = -1; /* -1: WC_INVINCIBLE not read yet */
@@ -239,11 +242,12 @@ void joystick_invincible(void)
 	last_frame = now;
 	last_craft = craft;
 	int on = pc_invincible(0);
-	uint8_t group = M[ds + craft + CRAFT_GROUP];
+	uint8_t side = M[ds + OBJECTS + player * OBJECT_SIZE + OBJECT_SIDE];
 	for (unsigned slot = 0; slot < CRAFT_SLOTS; slot++) {
 		uint32_t c = ds + CRAFTS + slot * CRAFT_SIZE;
-		int live = M[ds + OBJECTS + slot * OBJECT_SIZE + OBJECT_TYPE] != 0;
-		if (slot != player && (!live || M[c + CRAFT_GROUP] != group)) {
+		uint32_t o = ds + OBJECTS + slot * OBJECT_SIZE;
+		int friend = M[o + OBJECT_TYPE] && M[o + OBJECT_CLASS] == STARFIGHTER && M[o + OBJECT_SIDE] == side;
+		if (slot != player && !friend) {
 			if (slot_saved[slot].seen) { /* gone (hyperspace, landed), or another craft in the slot */
 				if (slot_saved[slot].hull && mrd(c + HULL, 2) == 0xffff) mwr(c + HULL, 2, slot_saved[slot].hull);
 				memset(&slot_saved[slot], 0, sizeof slot_saved[slot]);
@@ -251,5 +255,48 @@ void joystick_invincible(void)
 			continue;
 		}
 		protect(ds, slot, slot == player, on);
+	}
+}
+
+/* The targeting computer's status field shows the target's shields in percent ("SHD  76%") where it
+ * would say OK (the user's wish; WC_TARGET_SHIELDS=0: as it is). Section 23 (48c0:0090) picks a status
+ * index for the target, DGROUP:[BFB8h] (FFFFh: none), and redraws the field only when the index differs
+ * from the last one drawn, DGROUP:[E3F8h]; it prints the index's 9-byte string from a table in section
+ * 22's data, Ghidra's 47B8:0000 ("      OK", " STOPPED", "DISABLED", "CAPTURED", ..., "SHLDS DN",
+ * "HULL DMG"). So once a frame the OK string becomes the target's shields (front and rear together, of
+ * its type's full charge) and the field is redrawn when that changes. Craft without shields (TIEs) and
+ * other objects keep OK. */
+enum { TARGET = 0xbfb8, STATUS_DRAWN = 0xe3f8, STATUS_SEG = 0x47b8, STATUS_LEN = 9 };
+
+void joystick_target_shields(void)
+{
+	static int on = -1;
+	if (on < 0) {
+		const char *e = getenv("WC_TARGET_SHIELDS");
+		on = !e || strcmp(e, "0");
+	}
+	if (!on || !wc_section_loaded(FLIGHT_SECTION)) return;
+	uint32_t ds = (uint32_t)(wc_reloc + 0x1000 + DGROUP) * 16;
+	uint8_t *ok = M + (uint32_t)(wc_reloc + STATUS_SEG) * 16;
+	if (memcmp(ok + STATUS_LEN, " STOPPED", STATUS_LEN)) return; /* not the table */
+	char text[STATUS_LEN + 1] = "      OK";
+	uint16_t target = (uint16_t)mrd(ds + TARGET, 2);
+	if (target < CRAFT_SLOTS && M[ds + OBJECTS + target * OBJECT_SIZE + OBJECT_TYPE]) {
+		uint32_t craft = ds + CRAFTS + target * CRAFT_SIZE;
+		uint32_t type = (uint32_t)mrd(ds + CRAFT_TYPES, 2) * 16 + M[craft + CRAFT_TYPE] * TYPE_SIZE + TYPE_SHIELDS;
+		int full = (int16_t)mrd(type, 2) + (int16_t)mrd(type + 2, 2), now = 0;
+		for (int side = 0; side < 2; side++) {
+			int s = (int16_t)mrd(craft + SHIELDS + 2 * side, 2);
+			now += s > 0 ? s : 0;
+		}
+		if (full > 0) {
+			int pct = now >= full ? 100 : now * 100 / full;
+			if (!pct && now) pct = 1; /* not 0 while anything is left */
+			snprintf(text, sizeof text, "SHD %3d%%", pct);
+		}
+	}
+	if (memcmp(ok, text, STATUS_LEN)) {
+		memcpy(ok, text, STATUS_LEN);
+		if (!mrd(ds + STATUS_DRAWN, 2)) mwr(ds + STATUS_DRAWN, 2, 0xffff); /* OK is shown: draw it again */
 	}
 }

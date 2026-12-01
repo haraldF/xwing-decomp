@@ -366,6 +366,12 @@ saves. Everything under `out/` is generated and ignored.
   (DEFECT.XWI: RED, 2 craft; the player in slot 1, Red 2 in slot 0). Checked headless with all 30
   historical routes: wingmen were hit in ten; without it a wingman died in `historical 0 4`, `1 3`, `1 5`
   (damage past the hull), with it none did.
+- Later the user wanted the escorts too ("my A-wings are destroyed way too quickly"): it now covers every
+  live starfighter of the player's side instead of the player's group. Object +1 is the class (0
+  starfighters: X/Y/A/B-wings and TIEs; 3 transports, containers, freighters; 4 the frigate), +31h the side
+  (0 Rebel, 1 Imperial), seen in dumps of several missions. Checked headless on `historical 4 2` (B-wing
+  mission 3): without it the A-wing Blue 7 was dead by tick 250000, with it alive; the frigate and the
+  TIEs kept their hulls.
 - AI skill (found with a temporary read watch over all 28 craft's skill word in combat missions): the
   flight group's AI rank (.XWI +84h) is read once at creation (2722:1198 into DGROUP:E650h) and becomes the
   craft's word +2: 0, 4000h, 8000h, C000h, FFFFh (novice..top ace; the byte +3 is its high half). Nothing
@@ -384,6 +390,21 @@ saves. Everything under `out/` is generated and ignored.
   so headless it is always 4) and C948h = ECh / C802h make motion and the lead frame-rate independent
   (bolts 278 units a frame at 4: 69.5 a tick, 16384 / ECh = 69.4). Only the lead's random -1..+2 is in
   frames: the faster the frames, the smaller that error.
+- Target shields (the user's wish; WC_TARGET_SHIELDS=0 turns it off): the targeting computer's status field
+  says "SHD  76%" (front and rear shields together, of the type's full charge) instead of OK for a craft
+  with shields. The target is DGROUP:[BFB8h] (FFFFh none; found by diffing dumps after T). Section 23
+  (48c0:0090) picks a status index and redraws the field only when it differs from DGROUP:[E3F8h], the
+  index drawn last, printing the index's 9-byte string from a table in section 22's data (Ghidra 47B8:0000:
+  "      OK", " STOPPED", "DISABLED", "CAPTURED", ..., "SHLDS DN", "HULL DMG"; found with a temporary read
+  watch). joystick.c `joystick_target_shields` rewrites the OK string once a frame and sets [E3F8h] to FFFFh
+  when it changed while OK is shown. The font has %.
+- Damage to capital ships (B-wing historical mission 3, "Capture the Frigate Priam": the frigate seemed
+  invincible): a hit's damage is shifted right 4 for a target of class 4 (object +1; 2 for class 3) before
+  the shields (1e65:1c82), so lasers take 44, ions 37, torpedoes 637 off the Priam's 16000 (one pool,
+  no recharge). Ions (bolt types 16h/17h) knock out a system bit of +9Bh per 200 damage past the shields;
+  all gone is disabled (8 hits there). Bolts are tested against craft in 1e65:0752 (craft slots only;
+  objects from 28 on, mines, just explode), big ships (size > AF0h) with the model test in section 27
+  (4b55:000e). Fire is the stick's button 1 in WC_KEYS (j1), not Space.
 - Mission patches (dos.c `mission_patch`, the user's wish; WC_MISSION_PATCHES=0 turns them off): the
   game reads a changed copy of the .XWI, the file stays as it is. Tour III's list is MISSIONS.LFD's TEXT
   `tour3` (mission 10, "Guard Vital Supply Depot", is MAX19.XWI). Its frigate RETSUB (group 7) has three
