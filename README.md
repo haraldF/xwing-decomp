@@ -4,12 +4,14 @@ Statically recompiles LucasArts' **X-Wing** (the Collector's CD, 1994: `BWING.EX
 Imperial Pursuit and B-Wing expansions on the TIE Fighter-style engine) to C with Ghidra, driven
 from TypeScript, and builds it into a native macOS program with an emulated PC around it.
 
-Work in progress: the program starts, loads its overlays and its iMUSE sound drivers and plays the
-intro (headless so far); the menus after it and flight are still being worked towards (CLAUDE.md, "State").
-
 It grew out of [wc-decomp](../wc-decomp) (Wing Commander I/II, Privateer), whose generator and PC
 emulation it reuses: `runtime/` (DOS, BIOS, timer, keyboard, mouse, joystick, VGA, EMS, AdLib,
 MT-32, Sound Blaster, the SDL3 window) and `ghidra_scripts/WcRecomp.java`.
+
+## Additions
+
+* `CMD+I` makes you and your other flight groups invincible.
+* The HUD shows the shield percentage
 
 ## Building it yourself
 
