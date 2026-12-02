@@ -609,7 +609,7 @@ void net_local_key(uint8_t code)
 	pthread_mutex_lock(&pending_lock);
 	if (pending_count < 256) pending[pending_count++] = (struct event){ .type = E_KEY, .code = code };
 	const uint8_t key = code & 0x7f;
-	if (wc_net_join && key == 0x34) { /* X-Wing: . switches the cockpit in their view (pc.c) */
+	if (wc_net_join && (key == 0x34 || (key >= 0x02 && key <= 0x0b))) { /* X-Wing: . and the digits, in their view alone (pc.c) */
 		if (!(code & 0x80) && !view_down[key] && view_keys_count < (int)sizeof view_keys) view_keys[view_keys_count++] = key;
 		view_down[key] = !(code & 0x80);
 	}

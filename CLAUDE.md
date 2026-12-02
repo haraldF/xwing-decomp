@@ -547,9 +547,21 @@ saves. Everything under `out/` is generated and ignored.
   places, its speed and shields; the clock the host's), the host its B-wing's; in lockstep 796 hashes alike,
   the friend's . switching it off. WC_COCKPIT_SHOT=file saves the capture copy's screen, WC_COCKPIT_TRACE=n its
   trace.
+- Looking around (the user's wish: the other view directions): the digits pick the view (2ac1:0b6e): the mode
+  DS:[1D0Ch + key] + [CC9Ah] (keypad layout: 8 ahead, 2 back, 4/6 the sides, 7/9 and 1/3 the diagonals),
+  the camera's yaw [CC96h] = DS:[1CE6h + 2 * key] and pitch [CC94h] = [CC9Ah] << 10; 0 switches [CC9Ah]
+  between 0 and 8, the HIGH views (2ac1:0b1c); 5 looks up (mode 10h, pitch 4000h, 2ac1:0bbc). The .INT
+  table's first byte per mode: 1 its own picture, C0h + n the mirror of mode n (the left side), 80h + n mode
+  n's picture (the A-wing has no AWING6: 6H), 91h none (the B-wing looks neither back nor high back, the
+  Y-wing has no HIGH views); 41da:0002 handles all of it. The cockpit loader reads every view's LFD, so the
+  captured changes have them all. Looking around would change the game both PCs run (the view mode, the
+  pictures loaded, the host's screen), so the friend's digits and . stay on their side (net.c's view keys) and
+  every view's copy sets mode, yaw and pitch as those handlers do (pc.c `xview_dir`, `xview_high`;
+  WC_VIEW_DIR=2, 8h ... starts so, for tests). Checked: the A-wing ahead, back (its tail, the host behind),
+  the sides (wing and gun), up, HIGH ahead and back (the canopy) and the HIGH sides (sky only: its bubble
+  canopy); RED 1 back (the X-wing's rear picture); in lockstep with the friend's digits, 796 hashes alike.
 - Not yet: the flight recorder records only the host's input (the friend's craft would fly straight in the
-  film); views other than forward for a captured cockpit (only the forward view's picture is loaded); a blue
-  streak from the top of the A-wing's view while it fires (not looked at).
+  film); a blue streak from the top of the A-wing's view (not looked at).
 
 ## Mouse (runtime/mouse.c, host_sdl.c)
 

@@ -1545,7 +1545,9 @@ enum { XW_INPUT_X = 0xc642, XW_INPUT_Y = 0xc64a, XW_BUTTONS = 0xc710, XW_KEY = 0
 	XW_NEW_FLIGHT = 2000 /* ticks without a flight frame (~7 s): menus, maybe another flight */,
 	XW_PLAYER_TYPE = 0xbfb5, XW_PLAYER_ENGINES = 0xbfb6, XW_VIEW_MODE = 0xcc98, XW_NO_COCKPIT = 0x13,
 	XW_SEG_VIEW_MODE = 0x41da, XW_SET_VIEW_MODE = 0x7a8ba2, XW_SEG_COCKPIT = 0x49c5, XW_LOAD_COCKPIT = 0x7c1faa,
-	XW_SEG_COCKPIT_RESET = 0x49e1, XW_COCKPIT_RESET = 0x7c2186 };
+	XW_SEG_COCKPIT_RESET = 0x49e1, XW_COCKPIT_RESET = 0x7c2186,
+	XW_VIEW_KEY_MODES = 0x1d0c, XW_VIEW_KEY_YAWS = 0x1ce6, XW_VIEW_HIGH = 0xcc9a, XW_CAMERA_PITCH = 0xcc94,
+	XW_CAMERA_YAW = 0xcc96, XW_UP = 0x10 };
 static const struct { uint16_t lo, hi; } xw_pilot[] = { { 0xbfb7, 0xbfdc }, { 0xc720, 0xc722 }, { 0xc7fa, 0xc800 },
 	{ 0xcc8a, 0xcca8 }, { 0xce28, 0xce2c } };
 enum { XW_PILOT_BYTES = (0xbfdc - 0xbfb7) + (0xc722 - 0xc720) + (0xc800 - 0xc7fa) + (0xcca8 - 0xcc8a) + (0xce2c - 0xce28) };
@@ -1557,6 +1559,7 @@ enum { XW_MOUSE_X = 0xc2a8, XW_MOUSE_Y = 0xc2b0, XW_MOUSE_BUTTONS = 0x7042, XW_H
 static uint8_t xfly_pilot[XW_PILOT_BYTES]; /* the friend's player variables between frames */
 static int xfly_slot = -1, xfly_throttle = -1;
 static int xview_no_cockpit = -1; /* the friend's . in their view; WC_VIEW_COCKPIT=0 starts without */
+static int xview_dir = '8', xview_high; /* where they look: their digits (8 ahead), 0 the HIGH views */
 static uint8_t xfly_script;
 
 /* The player's variables out into out, then in from in. */
@@ -1842,11 +1845,25 @@ static void xview_spawn(uint32_t ds, int slot, int x, int y, int buttons)
 	else if (mrd(ds + XW_TARGET, 2) == (unsigned)slot) mwr(ds + XW_TARGET, 2, 0xffff); /* the host's: not itself */
 	xw_be_player(ds, slot);
 	xw_be_type(ds, slot);
-	/* The cockpit's pictures are the host's ship's (loaded at the launch): for another type, none (the
-	 * view mode the . key picks, 41da:0002); the friend's . switches it in their view alone. */
-	const uint16_t mode = other_type || xview_no_cockpit ? XW_NO_COCKPIT : 0;
-	if (M[ds + XW_VIEW_MODE] != mode && (M[ds + XW_VIEW_MODE] == XW_NO_COCKPIT || !M[ds + XW_VIEW_MODE]))
-		xw_far_call(XW_SEG_VIEW_MODE, XW_SET_VIEW_MODE, 1, &mode);
+	/* Where they look, as the digit keys' handlers set it (2ac1:0b6e, 5 at 2ac1:0bbc, 0 at 2ac1:0b1c): the view
+	 * mode (the cockpit's picture for that direction) DS:[1D0Ch + key] + [CC9Ah] (0, or 8 for the HIGH ones,
+	 * which 0 switches), the camera's pitch [CC94h] = [CC9Ah] << 10 and yaw [CC96h] = DS:[1CE6h + 2 * key];
+	 * 5 looks up (mode 10h, pitch 4000h). The cockpit's pictures are the host's ship's (loaded at the launch):
+	 * for another type, unless captured, none (mode 13h, what the . key picks); the friend's . switches it in
+	 * their view alone. */
+	uint16_t mode;
+	if (xview_dir == '5') {
+		mode = XW_UP;
+		mwr(ds + XW_CAMERA_PITCH, 2, 0x4000);
+		mwr(ds + XW_CAMERA_YAW, 2, 0);
+	} else {
+		M[ds + XW_VIEW_HIGH] = xview_high ? 8 : 0;
+		mode = (uint16_t)(M[ds + XW_VIEW_KEY_MODES + xview_dir] + M[ds + XW_VIEW_HIGH]);
+		mwr(ds + XW_CAMERA_PITCH, 2, (uint16_t)(M[ds + XW_VIEW_HIGH] << 10));
+		mwr(ds + XW_CAMERA_YAW, 2, (uint16_t)mrd(ds + XW_VIEW_KEY_YAWS + 2 * xview_dir, 2));
+	}
+	if (other_type || xview_no_cockpit) mode = XW_NO_COCKPIT;
+	if (M[ds + XW_VIEW_MODE] != mode) xw_far_call(XW_SEG_VIEW_MODE, XW_SET_VIEW_MODE, 1, &mode);
 }
 
 void xfly_hook(void)
@@ -1906,11 +1923,18 @@ void xfly_hook(void)
 	if (fly >= 0) xfly_controls(ds, fly, x, y, throttle, buttons, mouse_x, mouse_y, key);
 	if (wc_net_join || !wc_net_on) {
 		if (xview_no_cockpit < 0) {
-			const char *e = getenv("WC_VIEW_COCKPIT");
+			const char *e = getenv("WC_VIEW_COCKPIT"), *d = getenv("WC_VIEW_DIR");
 			xview_no_cockpit = e && !strcmp(e, "0");
+			if (d && *d >= '1' && *d <= '9') xview_dir = *d; /* (tests) */
+			xview_high = d && strchr(d, 'h');
 		}
-		for (int k; (k = net_view_key());)
+		for (int k; (k = net_view_key());) {
 			if (k == 0x34) xview_no_cockpit = !xview_no_cockpit; /* . */
+			else if (k >= 0x02 && k <= 0x0a) xview_dir = '1' + k - 0x02; /* 1-9 */
+			else if (k == 0x0b && xview_dir != '5') xview_high = !xview_high; /* 0 */
+			if (getenv("WC_VIEW_LOG")) fprintf(stderr, "wc: view: key %02x at tick %llu: looking %c%s%s\n", k, (unsigned long long)ticks,
+				xview_dir, xview_high ? " high" : "", xview_no_cockpit ? ", no cockpit" : "");
+		}
 		if (slot >= 0 && M[ds + XW_CRAFTS + slot * XW_CRAFT_SIZE + XW_CRAFT_TYPE] != M[ds + XW_PLAYER_TYPE]
 			&& !getenv("WC_VIEW_HOST_COCKPIT")) xcockpit_capture(ds, slot);
 		if (slot >= 0) xview_spawn(ds, slot, x, y, buttons);
