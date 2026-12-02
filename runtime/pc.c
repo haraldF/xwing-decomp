@@ -169,6 +169,7 @@ static void warp_start(void)
 }
 
 static int view_child; /* this process only draws the friend's view (see view_spawn) */
+static int xcockpit_child; /* X-Wing: this process loads the friend's cockpit (xcockpit_capture) */
 static uint64_t view_start;
 
 static uint32_t pit_divisor = 65536; /* 18.2 Hz */
@@ -702,7 +703,7 @@ void irq_poll(uint32_t at)
 			if (wc_trace < 2) wc_trace = 2;
 			trace_at = UINT64_MAX;
 		}
-		if (view_child && wc_icount - view_start > 40000000u) _exit(0); /* lost: the next one may do better */
+		if (view_child && !xcockpit_child && wc_icount - view_start > 40000000u) _exit(0); /* lost: the next one may do better */
 		throttle();
 		poll_devices();
 		if (rd(R_IF, 1)) mouse_poll();
@@ -1541,11 +1542,21 @@ enum { XW_INPUT_X = 0xc642, XW_INPUT_Y = 0xc64a, XW_BUTTONS = 0xc710, XW_KEY = 0
 	XW_TYPE_ENGINES = 0xcfe, XW_THROTTLES = 0x7c, XW_AI_SCRIPT = 0x20, XW_CRAFT_TYPE = 0,
 	XW_SEG_FIRE = 0x29e8, XW_FIRE = 0x79115a, XW_SEG_STEER = 0x2ac1, XW_STEER = 0x791f9e,
 	XW_SEG_TARGET = 0x2c1b, XW_IN_SIGHTS = 0x793596, XW_TARGET_CRAFT = 0x793a56,
-	XW_NEW_FLIGHT = 2000 /* ticks without a flight frame (~7 s): menus, maybe another flight */ };
-static const struct { uint16_t lo, hi; } xw_pilot[] = { { 0xbfb7, 0xbfdc }, { 0xcc8a, 0xcca8 }, { 0xce28, 0xce2c } };
-enum { XW_PILOT_BYTES = (0xbfdc - 0xbfb7) + (0xcca8 - 0xcc8a) + (0xce2c - 0xce28) };
+	XW_NEW_FLIGHT = 2000 /* ticks without a flight frame (~7 s): menus, maybe another flight */,
+	XW_PLAYER_TYPE = 0xbfb5, XW_PLAYER_ENGINES = 0xbfb6, XW_VIEW_MODE = 0xcc98, XW_NO_COCKPIT = 0x13,
+	XW_SEG_VIEW_MODE = 0x41da, XW_SET_VIEW_MODE = 0x7a8ba2, XW_SEG_COCKPIT = 0x49c5, XW_LOAD_COCKPIT = 0x7c1faa,
+	XW_SEG_COCKPIT_RESET = 0x49e1, XW_COCKPIT_RESET = 0x7c2186 };
+static const struct { uint16_t lo, hi; } xw_pilot[] = { { 0xbfb7, 0xbfdc }, { 0xc720, 0xc722 }, { 0xc7fa, 0xc800 },
+	{ 0xcc8a, 0xcca8 }, { 0xce28, 0xce2c } };
+enum { XW_PILOT_BYTES = (0xbfdc - 0xbfb7) + (0xc722 - 0xc720) + (0xc800 - 0xc7fa) + (0xcca8 - 0xcc8a) + (0xce2c - 0xce28) };
+/* 1bf1:000e's sources (1bf1:04dc reads them): the mouse's motion this frame (clamped to +-BFh, +-7Fh), its
+ * buttons, whether there is a mouse, a stick, the stick (-7Fh..7Fh), its buttons, the key */
+enum { XW_MOUSE_X = 0xc2a8, XW_MOUSE_Y = 0xc2b0, XW_MOUSE_BUTTONS = 0x7042, XW_HAS_MOUSE = 0x7032, XW_HAS_STICK = 0x703a,
+	XW_STICK_X = 0x703c, XW_STICK_Y = 0x703e, XW_STICK_BUTTONS = 0x7040, XW_KEY_READ = 0xc078,
+	XW_SEG_INPUT = 0x1bf1, XW_INPUT = 0x782d1e };
 static uint8_t xfly_pilot[XW_PILOT_BYTES]; /* the friend's player variables between frames */
 static int xfly_slot = -1, xfly_throttle = -1;
+static int xview_no_cockpit = -1; /* the friend's . in their view; WC_VIEW_COCKPIT=0 starts without */
 static uint8_t xfly_script;
 
 /* The player's variables out into out, then in from in. */
@@ -1567,8 +1578,20 @@ static void xw_be_player(uint32_t ds, int slot)
 	mwr(ds + XW_PLAYER_SLOT, 2, (uint16_t)slot);
 }
 
+static int xw_clamp(int v, int limit) { return v < -limit ? -limit : v > limit ? limit : v; }
+
+/* The player's ship type and its engine count ([BFB5h], [BFB6h], set at the flight's start, 2722:1f9e) as
+ * those of the craft in slot: the weapons, the shields key, the throttle keys and the steering look up the
+ * type table through them. */
+static void xw_be_type(uint32_t ds, int slot)
+{
+	const uint8_t type = M[ds + XW_CRAFTS + slot * XW_CRAFT_SIZE + XW_CRAFT_TYPE];
+	M[ds + XW_PLAYER_TYPE] = type;
+	M[ds + XW_PLAYER_ENGINES] = M[(uint32_t)mrd(ds + XW_TYPES, 2) * 16 + type * XW_TYPE_SIZE + XW_TYPE_ENGINES];
+}
+
 /* The friend's controls on their craft, as 2ac1:0004 and 2ac1:058e do the host's. */
-static void xfly_controls(uint32_t ds, int slot, int x, int y, int throttle, int buttons)
+static void xfly_controls(uint32_t ds, int slot, int x, int y, int throttle, int buttons, int mouse_x, int mouse_y, int key)
 {
 	const uint32_t craft = ds + XW_CRAFTS + slot * XW_CRAFT_SIZE;
 	M[craft + XW_AI_SCRIPT] = 0;
@@ -1582,12 +1605,22 @@ static void xfly_controls(uint32_t ds, int slot, int x, int y, int throttle, int
 	uint8_t host[XW_PILOT_BYTES];
 	xw_pilot_swap(ds, host, xfly_pilot);
 	const uint16_t pointers[3] = { (uint16_t)mrd(ds + XW_PLAYER_OBJECT, 2), (uint16_t)mrd(ds + XW_PLAYER_CRAFT, 2), (uint16_t)mrd(ds + XW_PLAYER_SLOT, 2) };
+	const uint8_t host_type = M[ds + XW_PLAYER_TYPE], host_engines = M[ds + XW_PLAYER_ENGINES];
+	xw_be_type(ds, slot);
 	const uint16_t input[4] = { (uint16_t)mrd(ds + XW_INPUT_X, 2), (uint16_t)mrd(ds + XW_INPUT_Y, 2), (uint16_t)mrd(ds + XW_BUTTONS, 2), (uint16_t)mrd(ds + XW_KEY, 2) };
 	xw_be_player(ds, slot);
-	mwr(ds + XW_INPUT_X, 2, (uint16_t)(x * 0x78));
-	mwr(ds + XW_INPUT_Y, 2, (uint16_t)(y * 0x32));
-	mwr(ds + XW_BUTTONS, 2, (uint16_t)buttons);
-	mwr(ds + XW_KEY, 2, 0);
+	/* 1bf1:000e makes the stick words of their mouse, stick and key: the mouse first, the stick where it
+	 * is still, Enter fires, the arrows steer */
+	static const uint16_t sources[] = { XW_MOUSE_X, XW_MOUSE_Y, XW_MOUSE_BUTTONS, XW_HAS_MOUSE, XW_HAS_STICK,
+		XW_STICK_X, XW_STICK_Y, XW_STICK_BUTTONS, XW_KEY_READ };
+	uint16_t host_sources[sizeof sources / sizeof *sources];
+	for (size_t i = 0; i < sizeof sources / sizeof *sources; i++) host_sources[i] = (uint16_t)mrd(ds + sources[i], 2);
+	const uint16_t theirs[] = { (uint16_t)xw_clamp(mouse_x, 0xbf), (uint16_t)xw_clamp(mouse_y, 0x7f), 0, 1, 1,
+		(uint16_t)x, (uint16_t)y, (uint16_t)buttons, (uint16_t)key };
+	for (size_t i = 0; i < sizeof sources / sizeof *sources; i++) mwr(ds + sources[i], 2, theirs[i]);
+	xw_far_call(XW_SEG_INPUT, XW_INPUT, 0, NULL);
+	for (size_t i = 0; i < sizeof sources / sizeof *sources; i++) mwr(ds + sources[i], 2, host_sources[i]);
+	buttons = (int)mrd(ds + XW_BUTTONS, 2);
 	/* 2ac1:03d4: the shot (button 1 without the others but button 2) */
 	const unsigned now = buttons & 0xf, before = (unsigned)mrd(ds + XW_BUTTONS_BEFORE, 2);
 	if ((now & ~2u) == 1 && !mrd(ds + XW_VIEW_BUSY, 2)) xw_far_call(XW_SEG_FIRE, XW_FIRE, 0, NULL);
@@ -1610,11 +1643,159 @@ static void xfly_controls(uint32_t ds, int slot, int x, int y, int throttle, int
 	mwr(ds + XW_PLAYER_OBJECT, 2, pointers[0]);
 	mwr(ds + XW_PLAYER_CRAFT, 2, pointers[1]);
 	mwr(ds + XW_PLAYER_SLOT, 2, pointers[2]);
+	M[ds + XW_PLAYER_TYPE] = host_type;
+	M[ds + XW_PLAYER_ENGINES] = host_engines;
 	mwr(ds + XW_INPUT_X, 2, input[0]);
 	mwr(ds + XW_INPUT_Y, 2, input[1]);
 	mwr(ds + XW_BUTTONS, 2, input[2]);
 	mwr(ds + XW_KEY, 2, input[3]);
 	xw_pilot_swap(ds, xfly_pilot, host);
+	static int net_log = -1;
+	if (net_log < 0) net_log = getenv("WC_NET_LOG") != NULL;
+	if (key && net_log) /* what their key did */
+		fprintf(stderr, "wc: friend key %02x at tick %llu: throttle %04x, shields setting %u, target %d, weapon %u\n", key,
+			(unsigned long long)ticks, (unsigned)mrd(craft + XW_THROTTLES, 2), M[craft + 0xbb], (int16_t)(xfly_pilot[XW_TARGET - 0xbfb7] | xfly_pilot[XW_TARGET + 1 - 0xbfb7] << 8),
+			xfly_pilot[0xbfc5 - 0xbfb7]);
+}
+
+/* The friend's own cockpit, when their ship is another type than the host's. The flight's start loads the
+ * player's cockpit (2722:08c5, through the thunk at 1777Dh: section 23's 49c5:008a, from [BFB5h]: the
+ * type's cockpit name at type * E0h + D1Eh in segment [6B16h], then CP\<name>.INT (the view modes at
+ * DS:DA7Ch), PARTS.PNL, <name>P.PNL and the views' LFDs) into the game's own allocations in conventional and
+ * expanded memory: no DOS or EMS allocation, only reads and EMS mapping. A forked copy (once per flight and
+ * type) runs that loader with the friend's type and keeps what it changed in memory and the palette; every
+ * view's copy then applies those changes before its frame. They were made at one moment of the flight: what
+ * else the loader changed goes back to that moment in the view (only there). */
+enum { XW_CAPTURE_SIZE = 8 << 20, XW_DIFF_GAP = 16 };
+static struct xcockpit {
+	_Atomic int state;   /* 0 none, 1 loading, 2 ready, 3 failed */
+	int type;
+	uint32_t bytes;      /* used of data */
+	uint8_t palette[256 * 3];
+	uint8_t data[];      /* records: area (0 conventional, 1 EMS, 2 video), offset, length (uint32 each), the bytes */
+} *xcockpit;
+static pid_t xcockpit_pid;
+static uint8_t *xcockpit_conv, *xcockpit_ems, *xcockpit_vram; /* in the loading copy: memory before */
+static uint64_t xcockpit_start;
+enum { XW_VRAM = 320 * 200 };
+
+/* Changed ranges of now against before (n bytes), as records into the capture; 0 when it is full. */
+static int xcockpit_diff(int area, const uint8_t *before, const uint8_t *now, size_t n)
+{
+	for (size_t i = 0; i < n;) {
+		if (before[i] == now[i]) { i++; continue; }
+		size_t end = i + 1, same = 0;
+		while (end < n && same < XW_DIFF_GAP) {
+			same = before[end] == now[end] ? same + 1 : 0;
+			end++;
+		}
+		end -= same;
+		const uint32_t head[3] = { (uint32_t)area, (uint32_t)i, (uint32_t)(end - i) };
+		if (sizeof *xcockpit + xcockpit->bytes + sizeof head + (end - i) > XW_CAPTURE_SIZE) return 0;
+		memcpy(xcockpit->data + xcockpit->bytes, head, sizeof head);
+		memcpy(xcockpit->data + xcockpit->bytes + sizeof head, now + i, end - i);
+		xcockpit->bytes += (uint32_t)(sizeof head + (end - i));
+		i = end;
+	}
+	return 1;
+}
+
+static void xcockpit_finish(void);
+
+static void xcockpit_capture(uint32_t ds, int slot)
+{
+	if (!xcockpit) {
+		xcockpit = mmap(NULL, XW_CAPTURE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+		if (xcockpit == MAP_FAILED) { xcockpit = NULL; return; }
+	}
+	const int type = M[ds + XW_CRAFTS + slot * XW_CRAFT_SIZE + XW_CRAFT_TYPE];
+	if (xcockpit_pid) {
+		int status = 0;
+		if (waitpid(xcockpit_pid, &status, WNOHANG) == 0) return; /* still loading */
+		xcockpit_pid = 0;
+		if (status && getenv("WC_VIEW_LOG")) fprintf(stderr, "wc: view: loading the cockpit failed, status %x\n", status);
+		if (atomic_load(&xcockpit->state) == 1) atomic_store(&xcockpit->state, 3);
+	}
+	if (atomic_load(&xcockpit->state) && xcockpit->type == type) return;
+	xcockpit->type = type;
+	xcockpit->bytes = 0;
+	atomic_store(&xcockpit->state, 1);
+	fflush(NULL);
+	pid_t pid = fork();
+	if (pid < 0) { atomic_store(&xcockpit->state, 3); return; }
+	if (pid) { xcockpit_pid = pid; return; }
+	view_child = xcockpit_child = 1; /* no sound, no window, no lockstep */
+	void ems_private(void);
+	uint8_t *ems_store(size_t *bytes), *ems_vram(void);
+	ems_private();
+	void dos_private_files(void);
+	dos_private_files();
+	size_t ems_bytes;
+	uint8_t *store = ems_store(&ems_bytes);
+	xcockpit_conv = malloc(0xa0000);
+	xcockpit_ems = ems_bytes ? malloc(ems_bytes) : NULL;
+	xcockpit_vram = malloc(XW_VRAM);
+	if (!xcockpit_conv || (ems_bytes && !xcockpit_ems) || !xcockpit_vram) _exit(1);
+	memcpy(xcockpit_conv, M, 0xa0000);
+	if (xcockpit_ems) memcpy(xcockpit_ems, store, ems_bytes);
+	memcpy(xcockpit_vram, ems_vram(), XW_VRAM);
+	xcockpit_start = wc_icount;
+	if (getenv("WC_VIEW_LOG")) fprintf(stderr, "wc: view: loading the cockpit of type %d\n", type);
+	if (getenv("WC_COCKPIT_TRACE")) wc_trace = atoi(getenv("WC_COCKPIT_TRACE"));
+	mouse_view_reset();
+	void joystick_view_set(int x, int y, int buttons);
+	joystick_view_set(0, 0, 0);
+	if (xfly_slot == slot) xw_pilot_swap(ds, NULL, xfly_pilot);
+	xw_be_player(ds, slot);
+	xw_be_type(ds, slot);
+	xw_far_call(XW_SEG_COCKPIT, XW_LOAD_COCKPIT, 0, NULL);
+	/* the panel (<name>P.PNL) and the view's picture come with the view mode (41da:0002 -> 1000:7da9 ->
+	 * 49e1:00c8, which loads only what changed: 49e1:00a6 forgets the mode and panel shown) */
+	xw_far_call(XW_SEG_COCKPIT_RESET, XW_COCKPIT_RESET, 0, NULL);
+	const uint16_t forward = 0;
+	xw_far_call(XW_SEG_VIEW_MODE, XW_SET_VIEW_MODE, 1, &forward);
+	xcockpit_finish(); /* before any frame: only the loading, nothing the flight did meanwhile */
+}
+
+/* In the loading copy: what the loading changed, kept for the views. */
+static void xcockpit_finish(void)
+{
+	uint8_t *ems_store(size_t *bytes), *ems_vram(void);
+	size_t ems_bytes;
+	uint8_t *store = ems_store(&ems_bytes);
+	const int ok = xcockpit_diff(0, xcockpit_conv, M, 0xa0000) && (!xcockpit_ems || xcockpit_diff(1, xcockpit_ems, store, ems_bytes))
+		&& xcockpit_diff(2, xcockpit_vram, ems_vram(), XW_VRAM);
+	memcpy(xcockpit->palette, wc_palette, sizeof xcockpit->palette);
+	const char *shot = getenv("WC_COCKPIT_SHOT"); /* test: the loading copy's picture */
+	FILE *f = shot ? fopen(shot, "wb") : NULL;
+	if (f) {
+		fwrite(wc_palette, 1, sizeof xcockpit->palette, f);
+		fwrite(ems_vram(), 1, XW_VRAM, f);
+		fclose(f);
+	}
+	if (getenv("WC_VIEW_LOG")) fprintf(stderr, "wc: view: cockpit of type %d loaded in %llu instructions, %u bytes of changes%s\n",
+		xcockpit->type, (unsigned long long)(wc_icount - xcockpit_start), xcockpit->bytes, ok ? "" : " (too many)");
+	atomic_store(&xcockpit->state, ok ? 2 : 3);
+	_exit(0);
+}
+
+/* In the view's copy: the friend's cockpit as captured, if it is there. */
+static int xcockpit_apply(uint32_t ds, int slot)
+{
+	if (!xcockpit || atomic_load(&xcockpit->state) != 2 || xcockpit->type != M[ds + XW_CRAFTS + slot * XW_CRAFT_SIZE + XW_CRAFT_TYPE]) return 0;
+	size_t ems_bytes;
+	uint8_t *ems_store(size_t *bytes), *ems_vram(void);
+	uint8_t *store = ems_store(&ems_bytes), *vram = ems_vram();
+	for (uint32_t at = 0; at < xcockpit->bytes;) {
+		uint32_t head[3];
+		memcpy(head, xcockpit->data + at, sizeof head);
+		uint8_t *dst = head[0] == 2 ? vram + head[1] : head[0] ? store + head[1] : M + head[1];
+		const size_t size = head[0] == 2 ? XW_VRAM : head[0] ? ems_bytes : 0xa0000;
+		if (head[1] + head[2] <= size) memcpy(dst, xcockpit->data + at + sizeof head, head[2]);
+		at += (uint32_t)sizeof head + head[2];
+	}
+	memcpy(wc_palette, xcockpit->palette, sizeof xcockpit->palette);
+	return 1;
 }
 
 /* The friend's view (on their side): a forked copy of the machine where their craft is the player's runs
@@ -1650,12 +1831,22 @@ static void xview_spawn(uint32_t ds, int slot, int x, int y, int buttons)
 	view_start = wc_icount;
 	void ems_private(void);
 	ems_private();
+	void dos_private_files(void);
+	dos_private_files();
 	mouse_view_reset();
 	void joystick_view_set(int x, int y, int buttons);
 	joystick_view_set(x * 1000 / 127, y * 1000 / 127, buttons & 2); /* their stick; no shots of the view's own */
+	int other_type = M[ds + XW_CRAFTS + slot * XW_CRAFT_SIZE + XW_CRAFT_TYPE] != M[ds + XW_PLAYER_TYPE];
+	if (other_type && xcockpit_apply(ds, slot)) other_type = 0; /* their own cockpit */
 	if (xfly_slot == slot) xw_pilot_swap(ds, NULL, xfly_pilot); /* their target, weapons, rates */
 	else if (mrd(ds + XW_TARGET, 2) == (unsigned)slot) mwr(ds + XW_TARGET, 2, 0xffff); /* the host's: not itself */
 	xw_be_player(ds, slot);
+	xw_be_type(ds, slot);
+	/* The cockpit's pictures are the host's ship's (loaded at the launch): for another type, none (the
+	 * view mode the . key picks, 41da:0002); the friend's . switches it in their view alone. */
+	const uint16_t mode = other_type || xview_no_cockpit ? XW_NO_COCKPIT : 0;
+	if (M[ds + XW_VIEW_MODE] != mode && (M[ds + XW_VIEW_MODE] == XW_NO_COCKPIT || !M[ds + XW_VIEW_MODE]))
+		xw_far_call(XW_SEG_VIEW_MODE, XW_SET_VIEW_MODE, 1, &mode);
 }
 
 void xfly_hook(void)
@@ -1666,10 +1857,12 @@ void xfly_hook(void)
 	}
 	if (view_child) return;
 	const uint32_t ds = xw_ds();
-	int x = 0, y = 0, roll = 0, throttle = -1, buttons = 0, flying = 0;
+	int x = 0, y = 0, roll = 0, throttle = -1, buttons = 0, flying = 0, mouse_x = 0, mouse_y = 0, key = 0;
 	if (wc_net_on) {
 		net_frame(pc_now_ns());
 		flying = net_friend(&x, &y, &roll, &throttle, &buttons);
+		net_friend_mouse(&mouse_x, &mouse_y);
+		key = net_friend_key(); /* (taken on both PCs alike, flying or not) */
 	} else {
 		const char *in = getenv("WC_FLY_IN");
 		flying = in && sscanf(in, "%d,%d,%d", &x, &y, &buttons) == 3;
@@ -1680,12 +1873,14 @@ void xfly_hook(void)
 	static int shown = -2;
 	if (slot != shown && (wc_net_join || !wc_net_on || flying)) {
 		const char *craft = net_friend_craft();
-		if (slot >= 0) fprintf(stderr, "wc: %s %s\n", flying ? "the friend flies" : "the friend looks from", name);
+		if (slot >= 0) fprintf(stderr, "wc: %s %s (tick %llu)\n", flying ? "the friend flies" : "the friend looks from", name, (unsigned long long)ticks);
 		else if (*craft && shown >= 0) fprintf(stderr, "wc: %s isn't flying any more\n", craft);
 		else if (*craft) fprintf(stderr, "wc: %s isn't flying yet\n", craft);
 		shown = slot;
 	}
 	static uint64_t last_frame;
+	if (ticks - last_frame > XW_NEW_FLIGHT && xcockpit && !xcockpit_pid)
+		atomic_store(&xcockpit->state, 0); /* maybe another flight: its memory laid out otherwise */
 	if (ticks - last_frame > XW_NEW_FLIGHT && xfly_slot >= 0 && M[ds + XW_CRAFTS + xfly_slot * XW_CRAFT_SIZE + XW_AI_SCRIPT]) {
 		xfly_slot = -1; /* a new flight: that slot holds a craft of its own (ours has the player's script, 0) */
 		shown = -2;
@@ -1708,8 +1903,18 @@ void xfly_hook(void)
 		xfly_slot = fly;
 		xfly_throttle = -1;
 	}
-	if (fly >= 0) xfly_controls(ds, fly, x, y, throttle, buttons);
-	if (slot >= 0 && (wc_net_join || !wc_net_on)) xview_spawn(ds, slot, x, y, buttons);
+	if (fly >= 0) xfly_controls(ds, fly, x, y, throttle, buttons, mouse_x, mouse_y, key);
+	if (wc_net_join || !wc_net_on) {
+		if (xview_no_cockpit < 0) {
+			const char *e = getenv("WC_VIEW_COCKPIT");
+			xview_no_cockpit = e && !strcmp(e, "0");
+		}
+		for (int k; (k = net_view_key());)
+			if (k == 0x34) xview_no_cockpit = !xview_no_cockpit; /* . */
+		if (slot >= 0 && M[ds + XW_CRAFTS + slot * XW_CRAFT_SIZE + XW_CRAFT_TYPE] != M[ds + XW_PLAYER_TYPE]
+			&& !getenv("WC_VIEW_HOST_COCKPIT")) xcockpit_capture(ds, slot);
+		if (slot >= 0) xview_spawn(ds, slot, x, y, buttons);
+	}
 }
 
 /* A frame is done (in flight): wait for its slot, keeping devices and interrupts going. */
@@ -1930,26 +2135,62 @@ enum { KBUF_HEAD = 0x41a, KBUF_TAIL = 0x41c, KBUF_START = 0x1e, KBUF_END = 0x3e,
 static const char key_lower[] = "\0\x1b" "1234567890-=" "\b\t" "qwertyuiop[]" "\r\0" "asdfghjkl;'`" "\0\\" "zxcvbnm,./" "\0*\0 ";
 static const char key_upper[] = "\0\x1b" "!@#$%^&*()_+" "\b\t" "QWERTYUIOP{}" "\r\0" "ASDFGHJKL:\"~" "\0|" "ZXCVBNM<>?" "\0*\0 ";
 
-static void bios_keyboard(uint8_t scan)
+/* A scancode as the BIOS takes it, with the shift flags (0040:0017's bits) in *flags: the key (scancode << 8 |
+ * character) it puts in the buffer, 0 for none (a release, a shift key). */
+static uint16_t bios_translate(uint8_t scan, uint8_t *flags)
 {
-	uint8_t code = scan & 0x7f, up = scan & 0x80, flags = M[SHIFT_FLAGS];
+	uint8_t code = scan & 0x7f, up = scan & 0x80;
 	uint8_t bit = code == 0x36 ? 0x01 : code == 0x2a ? 0x02 : code == 0x1d ? 0x04 : code == 0x38 ? 0x08 : 0;
 	if (bit) {
-		M[SHIFT_FLAGS] = up ? flags & ~bit : flags | bit;
-		return;
+		*flags = up ? *flags & ~bit : *flags | bit;
+		return 0;
 	}
-	if (up) return;
+	if (up) return 0;
 	uint8_t ch = 0;
-	if (code < sizeof key_lower - 1 && !(flags & 0x08)) {
-		ch = (uint8_t)((flags & 0x03) ? key_upper[code] : key_lower[code]);
-		if ((flags & 0x04) && ch >= 'a' && ch <= 'z') ch &= 0x1f;
+	if (code < sizeof key_lower - 1 && !(*flags & 0x08)) {
+		ch = (uint8_t)((*flags & 0x03) ? key_upper[code] : key_lower[code]);
+		if ((*flags & 0x04) && ch >= 'a' && ch <= 'z') ch &= 0x1f;
 	}
 	if (code >= 0x3b && code <= 0x44) { /* F1-F10 with Alt, Ctrl or Shift have codes of their own */
-		code = (uint8_t)(code + ((flags & 0x08) ? 0x2d : (flags & 0x04) ? 0x23 : (flags & 0x03) ? 0x19 : 0));
+		code = (uint8_t)(code + ((*flags & 0x08) ? 0x2d : (*flags & 0x04) ? 0x23 : (*flags & 0x03) ? 0x19 : 0));
 	}
+	return (uint16_t)(code << 8 | ch);
+}
+
+/* X-Wing: a key of the friend's as the flight's key reader (1bf1:0564, getch) makes it ([C078h]): the
+ * character, else the arrows 1-4 (left, right, up, down; with Ctrl too), else the scancode + 80h. Only the
+ * craft's own commands (2ac1:058e's table at 2ac1:05f8, 1bf1:000e's Enter and arrows): throttle, weapons,
+ * fire link, targeting, shields, power, the cockpit's toggle; not Esc (the options), Alt (eject ...), H, the
+ * map, the views or the wingmen's orders, which act on the host's game. 0 for none. */
+uint16_t pc_xwing_key(uint8_t scan, uint8_t *flags)
+{
+	const uint16_t key = bios_translate(scan, flags);
+	if (!key) return 0;
+	const uint8_t ch = (uint8_t)key, code = (uint8_t)(key >> 8);
+	uint16_t k = ch;
+	if (!ch) {
+		switch (code) {
+		case 0x4b: case 0x73: k = 1; break;
+		case 0x4d: case 0x74: k = 2; break;
+		case 0x48: case 0x8d: k = 3; break;
+		case 0x50: case 0x91: k = 4; break;
+		default: k = (uint16_t)(code + 0x80);
+		}
+	}
+	static const char allowed[] = "\\[]=+-wxtyruios;'\r\b";
+	if (k <= 4 || (k < 0x80 && strchr(allowed, (int)k)) || k == 0xc3 || k == 0xc4 || k == 0xdc || k == 0xdd) return k;
+	return 0;
+}
+
+static void bios_keyboard(uint8_t scan)
+{
+	uint8_t flags = M[SHIFT_FLAGS];
+	const uint16_t key = bios_translate(scan, &flags);
+	M[SHIFT_FLAGS] = flags;
+	if (!key) return;
 	uint16_t tail = (uint16_t)mrd(KBUF_TAIL, 2), next = tail + 2 == KBUF_END ? KBUF_START : tail + 2;
 	if (next != mrd(KBUF_HEAD, 2)) {
-		mwr(0x400 + tail, 2, (uint64_t)code << 8 | ch);
+		mwr(0x400 + tail, 2, key);
 		mwr(KBUF_TAIL, 2, next);
 	}
 }

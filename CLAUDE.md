@@ -423,8 +423,9 @@ saves. Everything under `out/` is generated and ignored.
   a ms, paced to real time), only inputs travel (UDP, blocks of 1/30 s, carried out `WC_NET_DELAY` blocks
   later on both), and a hash of the first 640 KB and the registers is compared every second (WC_NET_LOG=1
   prints them). `WC_NET=host:port` plays, `WC_NET=join:host:port` connects; with `WC_NET_CRAFT="RED 1"` the
-  friend flies that craft with their stick, buttons and throttle lever, and sees from it (steps 1-3 of: watch,
-  the view from a chosen craft, flying it instead of the AI, its keys).
+  friend flies that craft with their stick, mouse, buttons, throttle lever and the craft's keys, and sees from
+  it (steps 1-4: watch, the view from a chosen craft, flying it instead of the AI, its keys); in a craft of
+  another type than the host's without a cockpit.
   WC1's friend controls and view (pc.c friend_hook, view_spawn) hang on its frame copy (pc_frame), which
   X-Wing never calls, so they stay idle.
 - What would have made the two games differ, now decided once for both: the throttle lever and Cmd+I wrote
@@ -493,9 +494,62 @@ saves. Everything under `out/` is generated and ignored.
   30%: their view showed speed 28), 824 hashes alike; alone, RED 1 turning, climbing and firing (a shot every
   ~19 frames), BLUE 7 (A-wing) in B-wing mission 3. There the host, sitting still, was shot to pieces by TIEs
   the AI's A-wing would have killed: the escort was busy flying circles.
-- Not yet: the friend's keys (throttle keys, weapons, targeting, shields: their pass gets no key, [C63Ch] 0) and
-  mouse; the flight recorder records only the host's input (the friend's craft would fly straight in the
-  film); the cockpit is the host's ship type's.
+- Step 4, the friend's keys and mouse: the flight reads a key a frame (1bf1:0564, MSC kbhit/getch) into
+  [C078h]: the character, else the arrows as 1-4 (left, right, up, down, also with Ctrl), else the scancode +
+  80h (F9 C3h, Shift+F9 DCh, Alt+E 92h). 1bf1:000e (called by 2ac1:0004 after 1bf1:04dc read the devices)
+  copies it to [C63Ch] and makes the stick words: the mouse's motion ([C2A8h] << 7, [C2B0h] << 6, clamped
+  +-BFh/+-7Fh, buttons [7042h]) if there is a mouse ([7032h]), else where it is 0 the stick ([703Ch] * 78h,
+  [703Eh] * 32h, buttons [7040h]) if there is one ([703Ah]); Enter fires, the arrows steer with a ramp
+  (C7FAh/C7FEh, the last key C720h, now per pilot). The friend's pass fills those sources with theirs and
+  calls 1bf1:000e itself. 2ac1:058e's key table (key - 8, D6h words at 2ac1:05f8) holds the craft's commands
+  and also Esc (options), H, the map, views, Alt keys and the wingmen's orders (upper case): the friend gets
+  only `\ [ ] = + - Backspace w x t y r u o i s ; '` F9 F10 Shift+F9/F10, Enter and the arrows (pc.c
+  `pc_xwing_key`, on the friend's side, with the BIOS translation of pc.c `bios_translate` and their own
+  shift keys). One key per block (`key`), one a frame; keys while their craft isn't flying are dropped. Their
+  mouse's motion per block (`mouse_x`, `mouse_y`), summed per frame; mouse buttons as the stick's.
+- Checked headless in lockstep (Tour I mission 1, RED 1 flying from tick ~220100 there): \ ] = throttle 0,
+  AAAAh, more; t t y o targets 1, 2, 1, none; s even shields; Esc and h ignored; 824 hashes alike. WC_NET_LOG
+  prints each friend key and its effect.
+- The player's ship type [BFB5h] and engine count [BFB6h] (set at the flight's start, 2722:1f9e) are read by
+  more than the cockpit: the shot (29e8:05d4, type * E0h + the weapon), the shields key (2ac1:11d6, +D02h),
+  the throttle keys (the engines) and 2c1b:050f (type * 70h). The friend's pass first ran with the host's:
+  an A-wing beside a B-wing fired and set shields as a B-wing. Now pc.c `xw_be_type` makes them the friend
+  craft's for their pass and in the view's copy.
+- The cockpit's pictures are loaded at the launch for the host's ship, so the friend's view had none when their
+  type differs (now only until their own is captured, below): the view mode [CC98h] 13h, what the . key picks (2ac1:0aa2 calls 41da:0002 with 13h or 0; it
+  writes CC98h/CC99h and sets the mode up through 1000:7da9), called in the view's copy. What is left: the two
+  sensor scopes and the sights. The friend's . switches the cockpit in their view alone (net.c's view keys,
+  pc.c `xview_no_cockpit`; WC_VIEW_COCKPIT=0 starts without), never in the game both PCs run. The game's own
+  copies can't load another cockpit: drawing it costs other instructions, and on the instruction clock that
+  moves the interrupts and splits the two games; only the view's copy could.
+- Checked headless: BLUE 7 (A-wing) beside the B-wing host in lockstep, stick, fire and keys (\ ] t s w x),
+  796 hashes alike; views from BLUE 7 (no cockpit) and RED 1 (cockpit, and without by WC_VIEW_COCKPIT=0).
+- The friend's own cockpit (the user's wish): the launch loads the cockpit from CP\ (2722:08c5 -> thunk 1777Dh
+  -> section 23 49c5:008a: the type's cockpit name at type * E0h + D1Eh in segment [6B16h]; <name>.INT, the
+  view modes, 1Eh bytes each at DS:DA7Ch, an LFD name and a clock label per view, e.g. XWING12 "12:00",
+  XWING6H "6:00 HIGH"; PARTS.PNL; every view's LFD; through Microsoft C's buffered reads, 512 bytes at DS:F48E).
+  The panel <name>P.PNL and the view's picture come with the view mode: 41da:0002 (the . key's) -> 1000:7da9 ->
+  49e1:00c8, which returns when the mode is DS:[DA02h], the one shown, and loads the panel only when [E661h]
+  (the cockpit loader's) differs from [E660h] (loaded); 49e1:00a6 forgets both. No DOS or EMS allocation: the
+  game keeps its own heap in one EMS handle. pc.c `xcockpit_capture`: once per flight and friend's type a forked
+  copy (its own EMS file, `dos_private_files`) sets their type, calls 49c5:008a, 49e1:00a6 and 41da:0002(0) and
+  keeps the bytes of conventional memory, the EMS pages and the video memory that changed, and the palette (8 MB
+  of shared memory; ~4.4 million instructions, ~184 KB for the A-wing); every view's copy applies them
+  (`xcockpit_apply`) and draws the cockpit itself in its frame. Recording after a frame instead had the frame's
+  simulation in it too: every view showed the clock of the moment of the capture.
+- Forked copies and files: the game keeps files open in flight and seeks in them (DOS 42h); a fork shares each
+  open file's position, so WC1's view ended at any call on a handle opened before the fork (dos.c, silently:
+  WC_VIEW_LOG now says at which call; some X-Wing views and the capture did). dos.c `dos_private_files` opens
+  every file again for reading at the same place under the same descriptor (macOS F_GETPATH) in the copy; then
+  reads, seeks, 43h and 44h AL=0 (asked after each open) are allowed, writes (the flight recorder's) dropped.
+  The view copy's 40-million-instruction limit doesn't apply to the capture.
+- Checked headless: BLUE 7's view in B-wing mission 3 has the A-wing's cockpit (canopy, panel, the scopes'
+  places, its speed and shields; the clock the host's), the host its B-wing's; in lockstep 796 hashes alike,
+  the friend's . switching it off. WC_COCKPIT_SHOT=file saves the capture copy's screen, WC_COCKPIT_TRACE=n its
+  trace.
+- Not yet: the flight recorder records only the host's input (the friend's craft would fly straight in the
+  film); views other than forward for a captured cockpit (only the forward view's picture is loaded); a blue
+  streak from the top of the A-wing's view while it fires (not looked at).
 
 ## Mouse (runtime/mouse.c, host_sdl.c)
 

@@ -29,7 +29,9 @@
  *   WC_JOYSTICK=0   no joystick (by default a centred one, moved by a game controller)
  *   WC_NET=...      two players over UDP: host:port, or join:host:port to watch the host's game (see net.c)
  *   WC_NET_CRAFT="RED 2"  X-Wing: the friend flies that craft and sees from it (as the targeting computer names
- *                   it); without WC_NET you only see from it, or fly it with WC_FLY_IN=x,y,buttons (tests)
+ *                   it); without WC_NET you only see from it, or fly it with WC_FLY_IN=x,y,buttons (tests).
+ *                   The friend's . switches the cockpit in their view (none for another type than the host's)
+ *   WC_VIEW_COCKPIT=0  the friend's view starts without the cockpit
  *   WC_STICK_KEYS=b:key,...  keys a flight stick's buttons press (numbered as on the stick; default
  *                   3:f9,4:f10,5:shift+f9,6:shift+f10,9:shields,11:t,12:y; "none" for none, "shields"
  *                   presses S until X-Wing's shields are even), e.g. 7:tab

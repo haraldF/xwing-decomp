@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -974,8 +975,30 @@ void mouse_int(uint32_t at);
 void ems_int(uint32_t at);
 
 /* The friend's view has no files but those it opens itself to read (DISK.004, which only its side needs):
- * those have their own place in the file, where one opened before the fork would move the game's. */
+ * those have their own place in the file, where one opened before the fork would move the game's. Unless
+ * dos_private_files() gave the copy its own (X-Wing's view: the flight reads on in files it keeps open). */
 static uint32_t view_handles;
+static int private_files;
+
+/* In a forked copy of the machine: every file the game has open, opened again for reading at the same
+ * place under the same descriptor, so that the copy's reads and seeks don't move the game's. */
+void dos_private_files(void)
+{
+#ifdef F_GETPATH
+	for (int h = 5; h < MAX_HANDLES; h++) {
+		const int fd = handles[h];
+		char path[PATH_MAX];
+		if (fd < 0 || fcntl(fd, F_GETPATH, path) < 0) continue;
+		const off_t at = lseek(fd, 0, SEEK_CUR);
+		const int own = open(path, O_RDONLY);
+		if (own < 0) continue;
+		lseek(own, at, SEEK_SET);
+		dup2(own, fd);
+		close(own);
+	}
+	private_files = 1;
+#endif
+}
 
 static int view_file_call(void)
 {
@@ -985,8 +1008,14 @@ static int view_file_call(void)
 		wr(R_AX, 1, AL & ~3u);
 		return 1;
 	}
-	if (ah != 0x3e && ah != 0x3f && ah != 0x42) return 0;
-	if (bx >= 32 || !(view_handles >> bx & 1)) return 0;
+	if (ah == 0x43 && !AL) return 1; /* a file's attributes (X-Wing's cockpit loader asks, pc.c xcockpit_capture) */
+	if (ah != 0x3e && ah != 0x3f && ah != 0x42 && !(ah == 0x44 && !AL) && !(ah == 0x40 && private_files)) return 0; /* (44h AL=0: is it a device) */
+	if (!private_files && (bx >= 32 || !(view_handles >> bx & 1))) return 0;
+	if (ah == 0x40) { /* (taken, not written) */
+		wr(R_AX, 2, CX);
+		wr(R_CF, 1, 0);
+		return 2;
+	}
 	if (ah == 0x3e) view_handles &= ~(1u << bx);
 	return 1;
 }
@@ -994,7 +1023,12 @@ static int view_file_call(void)
 void dos_int(uint64_t n, uint32_t at)
 {
 	const int view_open = n == 0x21 && pc_view_child() && rd(R_AH, 1) == 0x3d;
-	if (n == 0x21 && pc_view_child() && !view_file_call()) _exit(0); /* the game is leaving flight */
+	const int view_call = n == 0x21 && pc_view_child() ? view_file_call() : 1;
+	if (!view_call) { /* the game is leaving flight */
+		if (getenv("WC_VIEW_LOG")) fprintf(stderr, "wc: view: ends at DOS AH=%02llx\n", rd(R_AH, 1));
+		_exit(0);
+	}
+	if (view_call == 2) return; /* done there */
 	switch (n) {
 	case 0x21:
 		dos(at);

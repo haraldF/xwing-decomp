@@ -190,6 +190,14 @@ void ems_private(void)
 #endif
 }
 
+/* The store's pages (what the program keeps in expanded memory), for X-Wing's friend view (pc.c), which
+ * copies changes between forked copies of the machine. NULL without EMS. */
+uint8_t *ems_store(size_t *bytes)
+{
+	*bytes = store ? (size_t)PAGES * PAGE : 0;
+	return store;
+}
+
 /* Put store page s (or nothing) into physical page p. */
 static void map(int p, uint16_t s)
 {

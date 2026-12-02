@@ -1,8 +1,8 @@
 /* Two players over UDP. Both PCs run the whole game on the emulated clock (WC_CLOCK=instructions),
  * so the same inputs at the same instruction make the same game; only inputs travel.
  *   WC_NET=host:port        the host: plays the game, waits for the friend
- *   WC_NET=join:host:port   the friend: with WC_NET_CRAFT="RED 2" flies that craft (pc.c xfly_hook), else
- *                           watches the host's game
+ *   WC_NET=join:host:port   the friend: with WC_NET_CRAFT="RED 2" flies that craft (pc.c xfly_hook: stick,
+ *                           mouse, throttle lever, the craft's keys), else watches the host's game
  *   WC_NET_DELAY=n          input delay in blocks of 1/30 s (default 3)
  *   WC_NET_LOSS=percent     drop this share of the packets sent, for testing
  *   WC_NET_UNPACED=1        both run as fast as they can instead of in real time, for testing
@@ -54,6 +54,8 @@ struct block {
 	int8_t x, y, roll, throttle;
 	uint8_t fire, count, keys;
 	int8_t target; /* the friend's, which only their view knows: for their missiles */
+	uint16_t key;          /* X-Wing: a key of the friend's, as the game's key reader makes it (0: none) */
+	int16_t mouse_x, mouse_y; /* X-Wing: their mouse's motion in this block */
 	uint32_t hash_block;   /* which block hash is of (0: none) */
 	uint64_t hash;
 	struct event events[MAX_EVENTS];
@@ -82,8 +84,13 @@ static _Thread_local int applying;
 static uint8_t held[128];
 static int stick_x, stick_y, stick_roll, stick_fire;
 static int friend_throttle = -1; /* their throttle lever, 0..1000, -1: none */
+static uint16_t friend_keys[16];  /* X-Wing: their keys, one into each block */
+static int friend_key_count, friend_mouse_x, friend_mouse_y;
+static uint8_t friend_flags;      /* their shift keys, as the BIOS keeps them */
 static char friend_craft[17];    /* WC_NET_CRAFT on the friend's side: both PCs know it */
-static struct { int x, y, roll, throttle, fire, watch, burn, keys, target; } in_frame; /* what this frame goes by */
+static struct { int x, y, roll, throttle, fire, watch, burn, keys, target, mouse_x, mouse_y; } in_frame; /* what this frame goes by */
+static uint16_t frame_keys[32]; /* X-Wing: the friend's keys due, one a frame */
+static int frame_key_count;
 static uint32_t frame_block; /* the block it goes by */
 static int watch_wanted;
 static int steer_seen; /* a tap shorter than a block still counts */
@@ -443,6 +450,11 @@ static void friend_event(const struct event *e)
 	switch (e->type) {
 	case E_KEY:
 		held[e->code & 0x7f] = !(e->code & 0x80);
+		{
+			uint16_t pc_xwing_key(uint8_t scan, uint8_t *flags);
+			const uint16_t k = pc_xwing_key(e->code, &friend_flags);
+			if (k && friend_key_count < (int)(sizeof friend_keys / sizeof *friend_keys)) friend_keys[friend_key_count++] = k;
+		}
 		if (!(e->code & 0x80)) {
 			steer_seen |= steer_bits(e->code);
 			if (steer_bits(e->code) & ~NET_KEY_MISSILE) mouse.moved = 0;
@@ -453,6 +465,8 @@ static void friend_event(const struct event *e)
 		break;
 	case E_MOUSE_MOVE:
 		mouse_event(mouse.x + e->a, mouse.y + e->b, e->code);
+		friend_mouse_x += e->a;
+		friend_mouse_y += e->b;
 		break;
 	case E_JOYSTICK:
 		stick_x = e->a * 127 / 1000; /* X-Wing's stick, -7Fh..7Fh as the game reads it (DS:703C/703E) */
@@ -476,8 +490,15 @@ static void friend_controls(struct block *s)
 	s->keys = (uint8_t)keys;
 	s->target = (int8_t)pc_view_target();
 	s->throttle = (int8_t)(friend_throttle < 0 ? -1 : friend_throttle / 10); /* percent */
-	const int fire = held[0x39] || (stick_fire & 1) || (mouse.buttons & 3) == 1;
-	s->fire = (uint8_t)(fire | (watch_wanted ? 2 : 0) | (stick_fire & 2 ? 4 : 0)); /* 4: the stick's button 2 */
+	const int fire = (stick_fire & 1) || (mouse.buttons & 1);
+	s->fire = (uint8_t)(fire | (watch_wanted ? 2 : 0) | ((stick_fire | mouse.buttons) & 2 ? 4 : 0)); /* 4: button 2 */
+	if (friend_key_count) {
+		s->key = friend_keys[0];
+		memmove(friend_keys, friend_keys + 1, (size_t)--friend_key_count * sizeof *friend_keys);
+	}
+	s->mouse_x = (int16_t)(friend_mouse_x < -32000 ? -32000 : friend_mouse_x > 32000 ? 32000 : friend_mouse_x);
+	s->mouse_y = (int16_t)(friend_mouse_y < -32000 ? -32000 : friend_mouse_y > 32000 ? 32000 : friend_mouse_y);
+	friend_mouse_x = friend_mouse_y = 0;
 }
 
 static void commit_local(uint32_t number, uint64_t hash, uint32_t hash_block)
@@ -588,7 +609,7 @@ void net_local_key(uint8_t code)
 	pthread_mutex_lock(&pending_lock);
 	if (pending_count < 256) pending[pending_count++] = (struct event){ .type = E_KEY, .code = code };
 	const uint8_t key = code & 0x7f;
-	if (wc_net_join && (key == 0x14 || key == 0x26)) {
+	if (wc_net_join && key == 0x34) { /* X-Wing: . switches the cockpit in their view (pc.c) */
 		if (!(code & 0x80) && !view_down[key] && view_keys_count < (int)sizeof view_keys) view_keys[view_keys_count++] = key;
 		view_down[key] = !(code & 0x80);
 	}
@@ -659,6 +680,7 @@ void net_frame(uint64_t slot)
 	if (b >= next_block) b = next_block - 1; /* (not there yet) */
 	if (b == frame_block) {
 		in_frame.keys = 0;
+		in_frame.mouse_x = in_frame.mouse_y = 0; /* (counted in the frame before) */
 		return;
 	}
 	const struct block *blocks = wc_net_join ? local : remote;
@@ -672,7 +694,14 @@ void net_frame(uint64_t slot)
 	in_frame.burn = (s->fire & 4) != 0;
 	in_frame.target = s->target;
 	in_frame.keys = 0;
-	for (uint32_t k = frame_block + 1; k <= b; k++) in_frame.keys |= blocks[k % RING].keys;
+	in_frame.mouse_x = in_frame.mouse_y = 0;
+	for (uint32_t k = frame_block + 1; k <= b; k++) {
+		const struct block *t = &blocks[k % RING];
+		in_frame.keys |= t->keys;
+		in_frame.mouse_x += t->mouse_x;
+		in_frame.mouse_y += t->mouse_y;
+		if (t->key && frame_key_count < (int)(sizeof frame_keys / sizeof *frame_keys)) frame_keys[frame_key_count++] = t->key;
+	}
 	frame_block = b;
 }
 
@@ -744,6 +773,21 @@ const char *net_friend_craft(void)
 		return e ? e : "";
 	}
 	return friend_craft;
+}
+
+/* X-Wing: the friend's next key due (0 none), one a frame, and their mouse's motion in this frame. */
+int net_friend_key(void)
+{
+	if (!frame_key_count) return 0;
+	const int k = frame_keys[0];
+	memmove(frame_keys, frame_keys + 1, (size_t)--frame_key_count * sizeof *frame_keys);
+	return k;
+}
+
+void net_friend_mouse(int *x, int *y)
+{
+	*x = in_frame.mouse_x;
+	*y = in_frame.mouse_y;
 }
 
 int net_friend_burn(void)

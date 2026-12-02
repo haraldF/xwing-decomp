@@ -23,6 +23,8 @@ int net_capture_invincible(void); /* Cmd+I: the host's switches it on both PCs, 
 int net_friend(int *x, int *y, int *roll, int *throttle, int *fire);
 int net_friend_burn(void); /* their afterburner key */
 const char *net_friend_craft(void); /* X-Wing: the craft they fly, WC_NET_CRAFT on their side ("" none) */
+int net_friend_key(void);                  /* X-Wing: their next key, as [C078h] (0 none), one a frame */
+void net_friend_mouse(int *x, int *y);     /* X-Wing: their mouse's motion in this frame */
 int net_friend_keys(void); /* the keys since the last frame: pc.c steps the stick each frame */
 int net_friend_target(void); /* their target, for their missiles */
 void net_frame(uint64_t slot); /* at each frame's slot: the controls that frame goes by */
