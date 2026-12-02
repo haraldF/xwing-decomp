@@ -1496,7 +1496,7 @@ static void xview_publish(void)
  * friend's AI craft shows single fire instead. */
 void xview_hook(void)
 {
-	if (!xview_child) return;
+	if (!xview_child && !xcockpit_child) return; /* (the capture draws them too) */
 	const uint32_t craft = xw_ds() + (uint32_t)mrd(xw_ds() + XW_PLAYER_CRAFT, 2);
 	for (unsigned i = 0; i < M[craft + XW_LASERS] && i < 8; i++)
 		if (!M[craft + XW_FIRE_LINK + i]) M[craft + XW_FIRE_LINK + i] = 1;
@@ -1547,7 +1547,8 @@ enum { XW_INPUT_X = 0xc642, XW_INPUT_Y = 0xc64a, XW_BUTTONS = 0xc710, XW_KEY = 0
 	XW_SEG_VIEW_MODE = 0x41da, XW_SET_VIEW_MODE = 0x7a8ba2, XW_SEG_COCKPIT = 0x49c5, XW_LOAD_COCKPIT = 0x7c1faa,
 	XW_SEG_COCKPIT_RESET = 0x49e1, XW_COCKPIT_RESET = 0x7c2186,
 	XW_VIEW_KEY_MODES = 0x1d0c, XW_VIEW_KEY_YAWS = 0x1ce6, XW_VIEW_HIGH = 0xcc9a, XW_CAMERA_PITCH = 0xcc94,
-	XW_CAMERA_YAW = 0xcc96, XW_UP = 0x10 };
+	XW_CAMERA_YAW = 0xcc96, XW_UP = 0x10, XW_CAMERA_OBJECT = 0xcc8a,
+	XW_ELEMENTS_DRAWN = 0xe386, XW_ELEMENTS = (0xe386 - 0xe1c4) / 6 };
 static const struct { uint16_t lo, hi; } xw_pilot[] = { { 0xbfb7, 0xbfdc }, { 0xc720, 0xc722 }, { 0xc7fa, 0xc800 },
 	{ 0xcc8a, 0xcca8 }, { 0xce28, 0xce2c } };
 enum { XW_PILOT_BYTES = (0xbfdc - 0xbfb7) + (0xc722 - 0xc720) + (0xc800 - 0xc7fa) + (0xcca8 - 0xcc8a) + (0xce2c - 0xce28) };
@@ -1557,6 +1558,8 @@ enum { XW_MOUSE_X = 0xc2a8, XW_MOUSE_Y = 0xc2b0, XW_MOUSE_BUTTONS = 0x7042, XW_H
 	XW_STICK_X = 0x703c, XW_STICK_Y = 0x703e, XW_STICK_BUTTONS = 0x7040, XW_KEY_READ = 0xc078,
 	XW_SEG_INPUT = 0x1bf1, XW_INPUT = 0x782d1e };
 static uint8_t xfly_pilot[XW_PILOT_BYTES]; /* the friend's player variables between frames */
+static uint8_t xwatch_pilot[XW_PILOT_BYTES]; /* while they watch the AI fly it: as started then */
+static int xwatch_slot = -1;
 static int xfly_slot = -1, xfly_throttle = -1;
 static int xview_no_cockpit = -1; /* the friend's . in their view; WC_VIEW_COCKPIT=0 starts without */
 static int xview_dir = '8', xview_high; /* where they look: their digits (8 ahead), 0 the HIGH views */
@@ -1574,11 +1577,31 @@ static void xw_pilot_swap(uint32_t ds, uint8_t *out, const uint8_t *in)
 	}
 }
 
+/* The player's variables for a pilot starting afresh (from the host's): no target, lasers, no turn rates,
+ * no button timing, no shots counted. The host's weapon choice may be one the craft lacks: a captured cockpit
+ * of another type drew its panel with it as garbage. */
+static void xw_fresh_pilot(uint32_t ds)
+{
+	static const uint16_t none[] = { 0xbfb8, 0xbfba };
+	static const uint16_t zero[] = { 0xbfc5, 0xbfc6, 0xbfca, 0xbfcb, 0xbfcc, 0xbfcd, 0xbfd0, 0xbfd1, 0xbfd2, 0xbfd3, 0xbfd4, 0xbfd5 };
+	for (size_t i = 0; i < sizeof none / sizeof *none; i++) mwr(ds + none[i], 2, 0xffff);
+	for (size_t i = 0; i < sizeof zero / sizeof *zero; i++) M[ds + zero[i]] = 0;
+}
+
 static void xw_be_player(uint32_t ds, int slot)
 {
 	mwr(ds + XW_PLAYER_OBJECT, 2, (uint16_t)(XW_OBJECTS + slot * XW_OBJECT_SIZE));
 	mwr(ds + XW_PLAYER_CRAFT, 2, (uint16_t)(XW_CRAFTS + slot * XW_CRAFT_SIZE));
 	mwr(ds + XW_PLAYER_SLOT, 2, (uint16_t)slot);
+}
+
+/* The camera's object (DS:[CC8Ah], the per-pilot variables keep it): the drawing leaves it out of the
+ * picture, and the player's input routine makes it the player's only when it has died (2ac1:0013). Still the
+ * host's in the friend's view, it drew the friend's own craft from inside (a streak from the top to the
+ * sights) and left the host's out. */
+static void xw_be_camera(uint32_t ds, int slot)
+{
+	mwr(ds + XW_CAMERA_OBJECT, 2, (uint16_t)slot);
 }
 
 static int xw_clamp(int v, int limit) { return v < -limit ? -limit : v > limit ? limit : v; }
@@ -1607,6 +1630,7 @@ static void xfly_controls(uint32_t ds, int slot, int x, int y, int throttle, int
 	}
 	uint8_t host[XW_PILOT_BYTES];
 	xw_pilot_swap(ds, host, xfly_pilot);
+	xw_be_camera(ds, slot);
 	const uint16_t pointers[3] = { (uint16_t)mrd(ds + XW_PLAYER_OBJECT, 2), (uint16_t)mrd(ds + XW_PLAYER_CRAFT, 2), (uint16_t)mrd(ds + XW_PLAYER_SLOT, 2) };
 	const uint8_t host_type = M[ds + XW_PLAYER_TYPE], host_engines = M[ds + XW_PLAYER_ENGINES];
 	xw_be_type(ds, slot);
@@ -1749,8 +1773,10 @@ static void xcockpit_capture(uint32_t ds, int slot)
 	void joystick_view_set(int x, int y, int buttons);
 	joystick_view_set(0, 0, 0);
 	if (xfly_slot == slot) xw_pilot_swap(ds, NULL, xfly_pilot);
+	else xw_fresh_pilot(ds); /* (as the watched view's start) */
 	xw_be_player(ds, slot);
 	xw_be_type(ds, slot);
+	xw_be_camera(ds, slot);
 	xw_far_call(XW_SEG_COCKPIT, XW_LOAD_COCKPIT, 0, NULL);
 	/* the panel (<name>P.PNL) and the view's picture come with the view mode (41da:0002 -> 1000:7da9 ->
 	 * 49e1:00c8, which loads only what changed: 49e1:00a6 forgets the mode and panel shown) */
@@ -1840,11 +1866,19 @@ static void xview_spawn(uint32_t ds, int slot, int x, int y, int buttons)
 	void joystick_view_set(int x, int y, int buttons);
 	joystick_view_set(x * 1000 / 127, y * 1000 / 127, buttons & 2); /* their stick; no shots of the view's own */
 	int other_type = M[ds + XW_CRAFTS + slot * XW_CRAFT_SIZE + XW_CRAFT_TYPE] != M[ds + XW_PLAYER_TYPE];
-	if (other_type && xcockpit_apply(ds, slot)) other_type = 0; /* their own cockpit */
+	if (other_type && xcockpit_apply(ds, slot)) {
+		other_type = 0; /* their own cockpit */
+		/* Its instruments draw only what changed since the last drawn (the element drawer 49c5:0068: one
+		 * word an element at DS:E386h, the layout 6 bytes an element from E1C4h, 75 of them; the target's
+		 * status at E3F8h is one): partly the game's, partly the capture's here, they kept the capture's
+		 * clock on the screen. All drawn afresh: */
+		memset(M + ds + XW_ELEMENTS_DRAWN, 0xff, XW_ELEMENTS * 2);
+	}
 	if (xfly_slot == slot) xw_pilot_swap(ds, NULL, xfly_pilot); /* their target, weapons, rates */
-	else if (mrd(ds + XW_TARGET, 2) == (unsigned)slot) mwr(ds + XW_TARGET, 2, 0xffff); /* the host's: not itself */
+	else if (xwatch_slot == slot) xw_pilot_swap(ds, NULL, xwatch_pilot); /* (the AI flies it) */
 	xw_be_player(ds, slot);
 	xw_be_type(ds, slot);
+	xw_be_camera(ds, slot);
 	/* Where they look, as the digit keys' handlers set it (2ac1:0b6e, 5 at 2ac1:0bbc, 0 at 2ac1:0b1c): the view
 	 * mode (the cockpit's picture for that direction) DS:[1D0Ch + key] + [CC9Ah] (0, or 8 for the HIGH ones,
 	 * which 0 switches), the camera's pitch [CC94h] = [CC9Ah] << 10 and yaw [CC96h] = DS:[1CE6h + 2 * key];
@@ -1911,11 +1945,10 @@ void xfly_hook(void)
 		}
 		if (fly >= 0) { /* the player's variables, as the host's now, with no target, lasers, no rates */
 			xfly_script = M[ds + XW_CRAFTS + fly * XW_CRAFT_SIZE + XW_AI_SCRIPT];
-			xw_pilot_swap(ds, xfly_pilot, NULL);
-			static const uint16_t none[] = { 0xbfb8, 0xbfba };
-			static const uint16_t zero[] = { 0xbfc5, 0xbfc6, 0xbfca, 0xbfcb, 0xbfcc, 0xbfcd, 0xbfd0, 0xbfd1, 0xbfd2, 0xbfd3, 0xbfd4, 0xbfd5 };
-			for (size_t i = 0; i < sizeof none / sizeof *none; i++) { xfly_pilot[none[i] - 0xbfb7] = 0xff; xfly_pilot[none[i] + 1 - 0xbfb7] = 0xff; }
-			for (size_t i = 0; i < sizeof zero / sizeof *zero; i++) xfly_pilot[zero[i] - 0xbfb7] = 0;
+			uint8_t host[XW_PILOT_BYTES];
+			xw_pilot_swap(ds, host, NULL);
+			xw_fresh_pilot(ds);
+			xw_pilot_swap(ds, xfly_pilot, host);
 		}
 		xfly_slot = fly;
 		xfly_throttle = -1;
@@ -1937,6 +1970,13 @@ void xfly_hook(void)
 		}
 		if (slot >= 0 && M[ds + XW_CRAFTS + slot * XW_CRAFT_SIZE + XW_CRAFT_TYPE] != M[ds + XW_PLAYER_TYPE]
 			&& !getenv("WC_VIEW_HOST_COCKPIT")) xcockpit_capture(ds, slot);
+		if (slot >= 0 && fly < 0 && slot != xwatch_slot) { /* they watch: their view's variables as at a takeover */
+			uint8_t host[XW_PILOT_BYTES];
+			xw_pilot_swap(ds, host, NULL);
+			xw_fresh_pilot(ds);
+			xw_pilot_swap(ds, xwatch_pilot, host);
+		}
+		xwatch_slot = slot >= 0 && fly < 0 ? slot : -1;
 		if (slot >= 0) xview_spawn(ds, slot, x, y, buttons);
 	}
 }

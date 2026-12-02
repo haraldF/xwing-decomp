@@ -560,8 +560,23 @@ saves. Everything under `out/` is generated and ignored.
   WC_VIEW_DIR=2, 8h ... starts so, for tests). Checked: the A-wing ahead, back (its tail, the host behind),
   the sides (wing and gun), up, HIGH ahead and back (the canopy) and the HIGH sides (sky only: its bubble
   canopy); RED 1 back (the X-wing's rear picture); in lockstep with the friend's digits, 796 hashes alike.
+- The blue streak from the top of the A-wing's view to its sights (the user asked): not the host's shots (it
+  stayed without any). Objects listed near the view's craft showed the camera's object DS:[CC8Ah] = the host's
+  slot while the player was the friend's: the drawing leaves the camera's object out, not the player's, so the
+  friend's own craft was drawn from inside (the streak) and the host's left out. 2ac1:0004 makes the camera
+  the player's only when its object has died (2ac1:0013); the per-pilot copies had the host's. pc.c
+  `xw_be_camera` makes it the friend's in their pass and view.
+- Watching (the AI flies the friend's craft, without WC_FLY_IN or with WC_NET_WATCH), a captured cockpit had
+  bands of garbage: the capture copy drew the laser lights from the AI's fire-link 0s (xview_hook now acts
+  there too), and the view's copy now starts from a pilot copy of its own (`xwatch_pilot`, as at a takeover:
+  `xw_fresh_pilot`, no target, lasers ...). Then its clock stayed at the capture's time: the cockpit's
+  instruments are elements drawn only when their state differs from the one last drawn (49c5:0068, a word an
+  element at DS:E386h, 75 elements from the layout at E1C4h, 6 bytes each; the target's status at E3F8h is one),
+  partly the game's, partly the capture's there; a view's copy with a captured cockpit sets them all to FFFFh
+  and draws every instrument afresh. Checked: BLUE 7 watched and flown, no streak, no garbage, the clock the
+  host's; lockstep 796 (mixed) and 824 (same type) hashes alike.
 - Not yet: the flight recorder records only the host's input (the friend's craft would fly straight in the
-  film); a blue streak from the top of the A-wing's view (not looked at).
+  film).
 
 ## Mouse (runtime/mouse.c, host_sdl.c)
 
