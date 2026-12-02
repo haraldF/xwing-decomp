@@ -353,6 +353,10 @@ void wc_hook(uint32_t at)
 		void xview_hook(void);
 		xview_hook();
 	}
+	else if (at == 0x782d1e) { /* X-Wing's 1bf1:000e: the friend's view takes their input there */
+		void xview_input_hook(void);
+		xview_input_hook();
+	}
 	else if (at == 0x78071c) { /* X-Wing's flight frame, before the player's input routine */
 		void xfly_hook(void);
 		xfly_hook();

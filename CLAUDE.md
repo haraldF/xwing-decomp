@@ -575,6 +575,26 @@ saves. Everything under `out/` is generated and ignored.
   partly the game's, partly the capture's there; a view's copy with a captured cockpit sets them all to FFFFh
   and draws every instrument afresh. Checked: BLUE 7 watched and flown, no streak, no garbage, the clock the
   host's; lockstep 796 (mixed) and 824 (same type) hashes alike.
+- The friend's view runs ahead (the user's wish: hide the input delay). Their input is carried out WC_NET_DELAY
+  blocks later on both PCs (100 ms), so a view of the game as it is answered their stick that late. The view's
+  copy now forks before their pass in the frame and runs on frame by frame until the delay has passed (net.c
+  `net_ahead_ns`), each frame with their input as the game will take it then: `net_ahead_input` gives the
+  block's stick, buttons and throttle and the blocks' mouse motion and first key, from the blocks they sent
+  and, past those, what they hold now (`net_ahead_prepare`, which now also keeps X-Wing's pending keys, mouse
+  sums, throttle and shift flags as they were). The game's own input routine takes it: cli.ts hooks
+  1bf1:000e (782d1e), where pc.c `xview_input_hook` puts it into the routine's sources, so it works even when
+  the host has no joystick. Watching (the AI flies it) and without WC_NET the copy still shows one frame;
+  WC_VIEW_NOW=1 turns running ahead off (tests). Checked headless in lockstep (Tour I, RED 1): the stick moved
+  at tick 222000, the game turns from 222041 (the delay); the view forked at 222031 already showed the state of
+  222076, heading 22B6 where the game later had 22B9. A copy runs ~9.5 ms (p90 12 ms) of real time.
+- No effect on the game without WC_NET (the user's demand): xfly_hook returns at once without WC_NET and
+  WC_NET_CRAFT, the other hooks act only in forked copies, the net capture functions pass everything through,
+  `net_localtime` is localtime_r, dos.c's and ems.c's additions run only in copies. Checked on 2026-12-02 by
+  building the runtime of 5a5e5b8 (before any of it) in a git worktree against the same generated code with
+  the wc_hook lines stripped (the generator changed only for hooks; copy out/recomp, out/manifests and
+  out/loaded, link third_party/, build after out/loaded is there or the driver list is empty): the tod route
+  (to 340100), B-wing mission 3 with WC_INVINCIBLE=1 and throttle moves (to 304800) and the Proving Ground
+  with its film gave the same instruction counts, video writes, 1 MB memory dumps, pictures and DOS output.
 - Not yet: the flight recorder records only the host's input (the friend's craft would fly straight in the
   film).
 

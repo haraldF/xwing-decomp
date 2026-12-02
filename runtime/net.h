@@ -33,6 +33,8 @@ enum { NET_KEY_LEFT = 1, NET_KEY_RIGHT = 2, NET_KEY_DOWN = 4, NET_KEY_UP = 8, NE
 /* The friend's controls at that emulated time, for the friend's view running ahead of the game: what
  * is on its way in the blocks, then what they hold now. Returns 1 from where that is what they hold now. */
 void net_ahead_prepare(void);
+struct net_input { int x, y, throttle, buttons, mouse_x, mouse_y, key; }; /* X-Wing's friend, as net_friend gives it */
+void net_ahead_input(uint64_t from, uint64_t to, struct net_input *in);
 int net_ahead(uint64_t at, int *x, int *y, int *roll, int *throttle, int *fire, int *burn);
 int net_ahead_keys(uint64_t at);
 uint64_t net_ahead_ns(void); /* how far ahead what they hold now is in force */

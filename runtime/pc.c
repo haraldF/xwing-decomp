@@ -1606,6 +1606,24 @@ static void xw_be_camera(uint32_t ds, int slot)
 
 static int xw_clamp(int v, int limit) { return v < -limit ? -limit : v > limit ? limit : v; }
 
+/* A throttle lever (0..100 percent) on the craft's engines (+7Ch, the count at type * E0h + CFEh). */
+static void xw_throttle(uint32_t ds, int slot, int throttle)
+{
+	const uint32_t craft = ds + XW_CRAFTS + slot * XW_CRAFT_SIZE;
+	const unsigned engines = M[(uint32_t)mrd(ds + XW_TYPES, 2) * 16 + M[craft + XW_CRAFT_TYPE] * XW_TYPE_SIZE + XW_TYPE_ENGINES];
+	for (unsigned i = 0; i < engines && i < 4; i++) mwr(craft + XW_THROTTLES + 2 * i, 2, (uint16_t)(throttle * 0xffff / 100));
+}
+
+/* The friend's view runs ahead of the game: their input takes the input delay (net.c, WC_NET_DELAY blocks)
+ * to be carried out on both PCs, so a view of the game as it is would answer their stick that late. The
+ * view's copy runs on frame by frame until that delay has passed, each frame with their input as the game
+ * will carry it out then (net_ahead_input: the blocks they sent, then what they hold now): what they see is
+ * where their craft will be. The game's own input routine takes it: cli.ts hooks 1bf1:000e (782d1e), where
+ * xview_input_hook puts it into the routine's sources, as xfly_controls does for their pass. */
+static int xview_flying;               /* in the view's copy: their craft takes their input */
+static uint64_t xview_from, xview_until; /* emulated time: the frame before, and when to show the picture */
+static struct net_input xview_in;      /* their input for the copy's frame */
+
 /* The player's ship type and its engine count ([BFB5h], [BFB6h], set at the flight's start, 2722:1f9e) as
  * those of the craft in slot: the weapons, the shields key, the throttle keys and the steering look up the
  * type table through them. */
@@ -1616,6 +1634,25 @@ static void xw_be_type(uint32_t ds, int slot)
 	M[ds + XW_PLAYER_ENGINES] = M[(uint32_t)mrd(ds + XW_TYPES, 2) * 16 + type * XW_TYPE_SIZE + XW_TYPE_ENGINES];
 }
 
+static const uint16_t xw_sources[] = { XW_MOUSE_X, XW_MOUSE_Y, XW_MOUSE_BUTTONS, XW_HAS_MOUSE, XW_HAS_STICK,
+	XW_STICK_X, XW_STICK_Y, XW_STICK_BUTTONS, XW_KEY_READ };
+enum { XW_SOURCES = sizeof xw_sources / sizeof *xw_sources };
+
+/* The friend's mouse, stick and key in 1bf1:000e's sources. */
+static void xw_input_sources(uint32_t ds, int x, int y, int buttons, int mouse_x, int mouse_y, int key)
+{
+	const uint16_t theirs[XW_SOURCES] = { (uint16_t)xw_clamp(mouse_x, 0xbf), (uint16_t)xw_clamp(mouse_y, 0x7f), 0, 1, 1,
+		(uint16_t)x, (uint16_t)y, (uint16_t)buttons, (uint16_t)key };
+	for (size_t i = 0; i < XW_SOURCES; i++) mwr(ds + xw_sources[i], 2, theirs[i]);
+}
+
+void xview_input_hook(void)
+{
+	if (!xview_child || !xview_flying) return;
+	xw_input_sources(xw_ds(), xview_in.x, xview_in.y, xview_in.buttons, xview_in.mouse_x, xview_in.mouse_y, xview_in.key);
+	xview_in.mouse_x = xview_in.mouse_y = xview_in.key = 0; /* (once) */
+}
+
 /* The friend's controls on their craft, as 2ac1:0004 and 2ac1:058e do the host's. */
 static void xfly_controls(uint32_t ds, int slot, int x, int y, int throttle, int buttons, int mouse_x, int mouse_y, int key)
 {
@@ -1624,8 +1661,7 @@ static void xfly_controls(uint32_t ds, int slot, int x, int y, int throttle, int
 	for (unsigned i = 0; i < M[craft + XW_LASERS] && i < 8; i++)
 		if (!M[craft + XW_FIRE_LINK + i]) M[craft + XW_FIRE_LINK + i] = 1;
 	if (throttle >= 0 && throttle != xfly_throttle) { /* their lever, as joystick_throttle the host's */
-		const unsigned engines = M[(uint32_t)mrd(ds + XW_TYPES, 2) * 16 + M[craft + XW_CRAFT_TYPE] * XW_TYPE_SIZE + XW_TYPE_ENGINES];
-		for (unsigned i = 0; i < engines && i < 4; i++) mwr(craft + XW_THROTTLES + 2 * i, 2, (uint16_t)(throttle * 0xffff / 100));
+		xw_throttle(ds, slot, throttle);
 		xfly_throttle = throttle;
 	}
 	uint8_t host[XW_PILOT_BYTES];
@@ -1638,15 +1674,11 @@ static void xfly_controls(uint32_t ds, int slot, int x, int y, int throttle, int
 	xw_be_player(ds, slot);
 	/* 1bf1:000e makes the stick words of their mouse, stick and key: the mouse first, the stick where it
 	 * is still, Enter fires, the arrows steer */
-	static const uint16_t sources[] = { XW_MOUSE_X, XW_MOUSE_Y, XW_MOUSE_BUTTONS, XW_HAS_MOUSE, XW_HAS_STICK,
-		XW_STICK_X, XW_STICK_Y, XW_STICK_BUTTONS, XW_KEY_READ };
-	uint16_t host_sources[sizeof sources / sizeof *sources];
-	for (size_t i = 0; i < sizeof sources / sizeof *sources; i++) host_sources[i] = (uint16_t)mrd(ds + sources[i], 2);
-	const uint16_t theirs[] = { (uint16_t)xw_clamp(mouse_x, 0xbf), (uint16_t)xw_clamp(mouse_y, 0x7f), 0, 1, 1,
-		(uint16_t)x, (uint16_t)y, (uint16_t)buttons, (uint16_t)key };
-	for (size_t i = 0; i < sizeof sources / sizeof *sources; i++) mwr(ds + sources[i], 2, theirs[i]);
+	uint16_t host_sources[XW_SOURCES];
+	for (size_t i = 0; i < XW_SOURCES; i++) host_sources[i] = (uint16_t)mrd(ds + xw_sources[i], 2);
+	xw_input_sources(ds, x, y, buttons, mouse_x, mouse_y, key);
 	xw_far_call(XW_SEG_INPUT, XW_INPUT, 0, NULL);
-	for (size_t i = 0; i < sizeof sources / sizeof *sources; i++) mwr(ds + sources[i], 2, host_sources[i]);
+	for (size_t i = 0; i < XW_SOURCES; i++) mwr(ds + xw_sources[i], 2, host_sources[i]);
 	buttons = (int)mrd(ds + XW_BUTTONS, 2);
 	/* 2ac1:03d4: the shot (button 1 without the others but button 2) */
 	const unsigned now = buttons & 0xf, before = (unsigned)mrd(ds + XW_BUTTONS_BEFORE, 2);
@@ -1829,7 +1861,7 @@ static int xcockpit_apply(uint32_t ds, int slot)
 
 /* The friend's view (on their side): a forked copy of the machine where their craft is the player's runs
  * one frame (to this hook again) with their stick on the emulated joystick, and leaves its picture. */
-static void xview_spawn(uint32_t ds, int slot, int x, int y, int buttons)
+static void xview_spawn(uint32_t ds, int slot, const struct net_input *now)
 {
 	if (!view) {
 		view = mmap(NULL, sizeof *view, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
@@ -1845,6 +1877,7 @@ static void xview_spawn(uint32_t ds, int slot, int x, int y, int buttons)
 		if (status && getenv("WC_VIEW_LOG")) fprintf(stderr, "wc: view failed, status %x\n", status);
 		view_pid = 0;
 	}
+	if (wc_net_join) net_ahead_prepare(); /* what they hold now, for the frames past the blocks sent */
 	fflush(NULL);
 	const uint64_t before = real_ns();
 	pid_t pid = fork();
@@ -1864,7 +1897,12 @@ static void xview_spawn(uint32_t ds, int slot, int x, int y, int buttons)
 	dos_private_files();
 	mouse_view_reset();
 	void joystick_view_set(int x, int y, int buttons);
-	joystick_view_set(x * 1000 / 127, y * 1000 / 127, buttons & 2); /* their stick; no shots of the view's own */
+	joystick_view_set(0, 0, 0); /* (their input goes in at xview_input_hook) */
+	xview_flying = xfly_slot == slot;
+	xview_in = *now;
+	xview_from = pc_now_ns();
+	xview_until = xview_from + (wc_net_on && xview_flying && !getenv("WC_VIEW_NOW") ? net_ahead_ns() : 0);
+	if (xview_flying && now->throttle >= 0) xw_throttle(ds, slot, now->throttle);
 	int other_type = M[ds + XW_CRAFTS + slot * XW_CRAFT_SIZE + XW_CRAFT_TYPE] != M[ds + XW_PLAYER_TYPE];
 	if (other_type && xcockpit_apply(ds, slot)) {
 		other_type = 0; /* their own cockpit */
@@ -1903,10 +1941,20 @@ static void xview_spawn(uint32_t ds, int slot, int x, int y, int buttons)
 void xfly_hook(void)
 {
 	if (xview_child) { /* a frame on: its picture is on the screen */
-		xview_publish();
-		_exit(0);
+		const uint64_t now = pc_now_ns();
+		if (now >= xview_until) {
+			xview_publish();
+			_exit(0);
+		}
+		net_ahead_input(xview_from, now, &xview_in); /* on: their input as the game will take it then */
+		xview_from = now;
+		if (xview_in.throttle >= 0) xw_throttle(xw_ds(), (int)mrd(xw_ds() + XW_PLAYER_SLOT, 2), xview_in.throttle);
+		return;
 	}
 	if (view_child) return;
+	static int used = -1; /* without WC_NET and WC_NET_CRAFT nothing of this runs: the game as it was */
+	if (used < 0) used = wc_net_on || getenv("WC_NET_CRAFT");
+	if (!used) return;
 	const uint32_t ds = xw_ds();
 	int x = 0, y = 0, roll = 0, throttle = -1, buttons = 0, flying = 0, mouse_x = 0, mouse_y = 0, key = 0;
 	if (wc_net_on) {
@@ -1953,8 +2001,7 @@ void xfly_hook(void)
 		xfly_slot = fly;
 		xfly_throttle = -1;
 	}
-	if (fly >= 0) xfly_controls(ds, fly, x, y, throttle, buttons, mouse_x, mouse_y, key);
-	if (wc_net_join || !wc_net_on) {
+	if (wc_net_join || !wc_net_on) { /* their view first: its copy takes this frame's input itself */
 		if (xview_no_cockpit < 0) {
 			const char *e = getenv("WC_VIEW_COCKPIT"), *d = getenv("WC_VIEW_DIR");
 			xview_no_cockpit = e && !strcmp(e, "0");
@@ -1977,8 +2024,10 @@ void xfly_hook(void)
 			xw_pilot_swap(ds, xwatch_pilot, host);
 		}
 		xwatch_slot = slot >= 0 && fly < 0 ? slot : -1;
-		if (slot >= 0) xview_spawn(ds, slot, x, y, buttons);
+		const struct net_input now = { x, y, throttle, buttons, mouse_x, mouse_y, key };
+		if (slot >= 0) xview_spawn(ds, slot, &now);
 	}
+	if (fly >= 0) xfly_controls(ds, fly, x, y, throttle, buttons, mouse_x, mouse_y, key);
 }
 
 /* A frame is done (in flight): wait for its slot, keeping devices and interrupts going. */

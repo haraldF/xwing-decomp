@@ -728,6 +728,12 @@ void net_ahead_prepare(void)
 	const int was_seen = steer_seen;
 	const struct mouse was_mouse = mouse;
 	const int x = stick_x, y = stick_y, roll = stick_roll, fire = stick_fire, watch = watch_wanted;
+	/* (X-Wing's: friend_controls takes a key and the mouse's motion, friend_event adds to them) */
+	uint16_t was_keys[sizeof friend_keys / sizeof *friend_keys];
+	const int was_key_count = friend_key_count, was_mouse_x = friend_mouse_x, was_mouse_y = friend_mouse_y;
+	const int was_throttle = friend_throttle;
+	const uint8_t was_flags = friend_flags;
+	memcpy(was_keys, friend_keys, sizeof friend_keys);
 	memcpy(was_held, held, sizeof held);
 	pthread_mutex_lock(&pending_lock);
 	ahead_saving = 1;
@@ -744,6 +750,34 @@ void net_ahead_prepare(void)
 	stick_roll = roll;
 	stick_fire = fire;
 	watch_wanted = watch;
+	memcpy(friend_keys, was_keys, sizeof friend_keys);
+	friend_key_count = was_key_count;
+	friend_mouse_x = was_mouse_x;
+	friend_mouse_y = was_mouse_y;
+	friend_throttle = was_throttle;
+	friend_flags = was_flags;
+}
+
+/* X-Wing's friend view running ahead (pc.c): their input for a frame of its own from emulated time from
+ * to to, as the game will carry it out: the stick, buttons and throttle of the block at to, the mouse's
+ * motion and the first key of the blocks after from's up to to's; past the blocks sent, what they hold now
+ * (net_ahead_prepare first). */
+void net_ahead_input(uint64_t from, uint64_t to, struct net_input *in)
+{
+	const uint32_t first = (uint32_t)(from / BLOCK_NS) + 1, last = (uint32_t)(to / BLOCK_NS);
+	const struct block *s = last < local_top ? &local[last % RING] : &ahead_now;
+	in->x = s->x;
+	in->y = s->y;
+	in->throttle = s->throttle;
+	in->buttons = (s->fire & 1) | (s->fire & 4 ? 2 : 0);
+	in->mouse_x = in->mouse_y = in->key = 0;
+	for (uint32_t b = first; b <= last && b < first + RING; b++) {
+		const struct block *t = b < local_top ? &local[b % RING] : &ahead_now;
+		in->mouse_x += t->mouse_x;
+		in->mouse_y += t->mouse_y;
+		if (!in->key) in->key = t->key;
+		if (b >= local_top) break; /* (what they hold now counts once) */
+	}
 }
 
 int net_view_pointer(int *x, int *y)

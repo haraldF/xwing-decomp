@@ -63,8 +63,9 @@ const entriesFile = path.join(root, "entries.txt"); // kept in the repository
 // Instructions the generated code calls wc_hook() before (cpu.c), hex code addresses: section 23's laser lights
 // (48ed:0146), where the friend's view makes its craft's fire-link bytes what the cockpit expects (pc.c xview_hook);
 // the flight frame's call of the player's input routine (section 22, 1920:071c), where the friend flies their
-// craft and their view forks (pc.c xfly_hook).
-const hooks = ["7c12e6", "78071c"].join(",");
+// craft and their view forks (pc.c xfly_hook); the start of 1bf1:000e (the stick words from the devices), where
+// the friend's view running ahead takes their input (pc.c xview_input_hook).
+const hooks = ["7c12e6", "78071c", "782d1e"].join(",");
 const bin = path.join(out, "bin", "xwing");
 
 interface ManifestSegment { seg: number; size: number; minOff: number; kind: "code" | "data"; name: string }
