@@ -12,6 +12,7 @@ MT-32, Sound Blaster, the SDL3 window) and `ghidra_scripts/WcRecomp.java`.
 
 * `CMD+I` makes you and your other flight groups invincible.
 * The HUD shows the shield percentage
+* Experimental two-player mode: a friend flies one of your wingmen over the network (see below).
 
 ## Building it yourself
 
@@ -59,6 +60,41 @@ The game writes into its folder (its options and pilots): test in a copy.
 wasn't recompiled). Before each start it copies the pilots (`*.PLT`) into `backups/<date-time>/` next to
 the game folder (`../game-xwing/backups/`), except pilots killed in action and those unchanged since
 their last backup. To restore one, copy it back while the game isn't running.
+
+## Two players (experimental)
+
+X-Wing is a single-player game; here a friend can fly another craft of the mission over the network. Both
+Macs run the whole game in lockstep and only the players' input travels (UDP), so both need the same game
+files and the same pilots (the connection is refused otherwise; copy the host's `*.PLT` over). The host
+plays as usual and goes through the menus; the friend sees and hears the host's game until the flight
+starts, then flies the craft they named, in its cockpit, and the AI leaves it alone.
+
+```bash
+WC_NET=host:47000 npm run play
+```
+
+```bash
+WC_NET=join:<the host's address>:47000 WC_NET_CRAFT="Red 1" npm run play
+```
+
+The craft is named as the targeting computer names it: the flight group, then the craft's number when the
+group has more than one (in the Tour of Duty's first mission you are RED 2, your wingman RED 1). The friend
+flies with their stick, mouse, throttle lever and the craft's own keys (throttle, weapons and fire link,
+targeting, shields, power), looks around with the digit keys and switches the cockpit off with `.`; keys
+that act on the whole game (Esc, eject, the map, orders to wingmen) are left to the host. A craft of
+another type than the host's gets its own cockpit. If the friend's craft is destroyed they watch the
+host's game again.
+
+* `WC_NET_DELAY=n`: input delay in blocks of 1/30 s (default 3). The friend's view runs ahead of it, so
+  their own craft answers at once; raise it for a connection over the internet.
+* `WC_NET_MUTE=1`: no sound from this side (two windows on one Mac). `WC_NET_LOG=1`: checks that both games
+  are still the same, every second.
+* Two windows on one Mac work too: the friend needs a game folder of their own (a copy, e.g.
+  `../game-xwing/friend`), `WC_NET=join:127.0.0.1:47000` and `npm run play -- --exe ../game-xwing/friend/BWING.EXE`.
+
+Not tried much yet: tested headless on one Mac, not yet over a real network. Over the internet the host's
+UDP port must be reachable (port forwarding). A friend can't join a game already running, and the flight
+recorder's film shows only the host's flying. Without `WC_NET` none of this changes the game.
 
 ## How it works
 
